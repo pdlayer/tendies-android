@@ -125,23 +125,8 @@ class TendiesWallpaperService : WallpaperService() {
                         if (sysUiKeyguardState != 0) return
                         lastSysUiEventMs = SystemClock.uptimeMillis()
                         val fraction = intent.getFloatExtra("fraction", 0f)
-                        val expanded = intent.getBooleanExtra("expanded", false)
-                        val tracking = intent.getBooleanExtra("tracking", false)
-                        if (tracking) {
-                            if (!shadeActive && fraction > 0.005f) {
-                                Log.d("TendiesWallpaper", "Shade drag start frac=$fraction")
-                            }
-                            shadeActive = fraction > 0.005f
-                            renderer.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction)
-                        } else if (expanded || fraction >= 0.35f) {
-                            Log.d("TendiesWallpaper", "Shade settle LOCKED frac=$fraction exp=$expanded")
-                            shadeActive = true
-                            renderer.setState(PosterState.LOCKED, animate = true)
-                        } else {
-                            Log.d("TendiesWallpaper", "Shade settle UNLOCK frac=$fraction exp=$expanded")
-                            shadeActive = false
-                            renderer.setState(PosterState.UNLOCK, animate = true)
-                        }
+                        shadeActive = fraction > 0.002f
+                        renderer.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction, immediate = true)
                     }
                 }
             }

@@ -83,7 +83,7 @@ object SysUiDepthController {
                 isClickable = false
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                visibility = View.GONE
+                visibility = View.INVISIBLE
                 alpha = 0f
             }
             panelView.addView(coverSheet, 0)
@@ -151,16 +151,32 @@ object SysUiDepthController {
         val ctx = appContext ?: return
         val barState = liveBarState()
         if (barState != 0 || currentDozing) {
-            mainHandler.post { hideCoverSheet() }
+            runOnMain { hideCoverSheet() }
             return
         }
+
+        // In-process Cover Sheet runs unthrottled at 120Hz, synchronized 1:1 with Samsung's shade fraction
+        runOnMain {
+            val cover = coverSheetRef?.get()
+            if (cover != null && coverSheetEnabled && hasDepthContent && fraction > 0.002f) {
+                if (!coverSheetVisible) {
+                    coverSheetVisible = true
+                    cover.visibility = View.VISIBLE
+                    cover.setActive(true)
+                }
+                cover.alpha = (fraction / 0.18f).coerceIn(0f, 1f)
+                cover.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction, immediate = true)
+            } else {
+                hideCoverSheet()
+            }
+        }
+
         val now = SystemClock.uptimeMillis()
         val stateChanged = expanded != lastShadeExpanded || tracking != lastShadeTracking
         val isEndpoint = fraction <= 0.01f || fraction >= 0.99f
         if (!stateChanged && !isEndpoint && kotlin.math.abs(fraction - lastShadeFraction) < 0.005f) return
         if (!stateChanged && !isEndpoint && now - lastShadeBroadcastMs < 16L) return
 
-        val prevFrac = lastShadeFraction
         lastShadeFraction = fraction
         lastShadeExpanded = expanded
         lastShadeTracking = tracking
@@ -169,29 +185,6 @@ object SysUiDepthController {
         if (!shadeEventLogged) {
             shadeEventLogged = true
             XposedBridge.log("TendiesXposed: Shade event frac=$fraction exp=$expanded track=$tracking barState=$barState")
-        }
-
-        mainHandler.post {
-            val cover = coverSheetRef?.get()
-            if (cover != null && coverSheetEnabled && hasDepthContent && fraction > 0.005f) {
-                if (!coverSheetVisible) {
-                    coverSheetVisible = true
-                    cover.setPosterState(PosterState.UNLOCK, animate = false)
-                    cover.visibility = View.VISIBLE
-                    cover.setActive(true)
-                }
-                cover.alpha = (fraction / 0.22f).coerceIn(0f, 1f)
-                cover.translationY = if (cover.height > 0) -(1f - fraction) * cover.height * 0.08f else 0f
-                if (tracking) {
-                    cover.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction)
-                } else if (fraction >= 0.45f || (expanded && fraction >= prevFrac)) {
-                    cover.setPosterState(PosterState.LOCKED, animate = true)
-                } else {
-                    cover.setPosterState(PosterState.UNLOCK, animate = true)
-                }
-            } else {
-                hideCoverSheet()
-            }
         }
 
         if (!aodSyncEnabled) return
@@ -204,14 +197,21 @@ object SysUiDepthController {
         runCatching { ctx.sendBroadcast(intent) }
     }
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun hideCoverSheet() {
         val cover = coverSheetRef?.get() ?: return
-        if (coverSheetVisible || cover.visibility != View.GONE) {
+        if (coverSheetVisible || cover.visibility != View.INVISIBLE) {
             coverSheetVisible = false
             cover.setActive(false)
-            cover.visibility = View.GONE
+            cover.visibility = View.INVISIBLE
             cover.alpha = 0f
-            cover.translationY = 0f
         }
     }
 
@@ -425,8 +425,8 @@ private class TendiesLayerView(
         }
     }
 
-    fun setInteractiveBlend(from: PosterState, to: PosterState, progress: Float) {
-        renderer.setInteractiveBlend(from, to, progress)
+    fun setInteractiveBlend(from: PosterState, to: PosterState, progress: Float, immediate: Boolean = true) {
+        renderer.setInteractiveBlend(from, to, progress, immediate = immediate)
         invalidate()
     }
 
@@ -435,6 +435,7 @@ private class TendiesLayerView(
         active = isActive
         syncTilt()
         if (active && hasPkg) {
+            renderer.resetStepClock()
             choreographer.removeFrameCallback(frameCallback)
             choreographer.postFrameCallback(frameCallback)
         } else {

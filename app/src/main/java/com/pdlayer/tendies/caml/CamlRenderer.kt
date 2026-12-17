@@ -142,7 +142,11 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
         applyStateTargets(state, animate)
     }
 
-    fun setInteractiveBlend(from: PosterState, to: PosterState, progress: Float) {
+    fun resetStepClock() {
+        lastStepMs = SystemClock.uptimeMillis()
+    }
+
+    fun setInteractiveBlend(from: PosterState, to: PosterState, progress: Float, immediate: Boolean = false) {
         val p = pkg ?: return
         val t = progress.coerceIn(0f, 1f)
         currentState = if (t >= 0.5f) to else from
@@ -155,7 +159,12 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
                 for ((key, fromV) in fromMap) {
                     val toV = toMap[key] ?: fromV
                     val sv = layerSprings[key] ?: continue
-                    sv.target = fromV + (toV - fromV) * t
+                    val targetVal = fromV + (toV - fromV) * t
+                    sv.target = targetVal
+                    if (immediate) {
+                        sv.value = targetVal
+                        sv.velocity = 0f
+                    }
                 }
             }
         }
