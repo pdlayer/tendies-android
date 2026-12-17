@@ -91,12 +91,16 @@ class MainActivity : AppCompatActivity() {
     private fun setupRootAndLspControls() {
         binding.swDepthEffect.isChecked = repo.isDepthEnabled()
         binding.swAodSync.isChecked = repo.isAodSyncEnabled()
+        binding.swCoverSheet.isChecked = repo.isCoverSheetEnabled()
 
         binding.swDepthEffect.setOnCheckedChangeListener { _, isChecked ->
             repo.setDepthEnabled(isChecked)
         }
         binding.swAodSync.setOnCheckedChangeListener { _, isChecked ->
             repo.setAodSyncEnabled(isChecked)
+        }
+        binding.swCoverSheet.setOnCheckedChangeListener { _, isChecked ->
+            repo.setCoverSheetEnabled(isChecked)
         }
 
         binding.btnRestartSysUi.setOnClickListener {

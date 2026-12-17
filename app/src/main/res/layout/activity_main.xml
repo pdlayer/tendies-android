@@ -189,6 +189,14 @@
                     android:textColor="#E5E5EA"
                     android:textSize="12sp" />
             </LinearLayout>
+
+            <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/swCoverSheet"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="iOS Cover Sheet (Shade)"
+                android:textColor="#E5E5EA"
+                android:textSize="12sp" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 

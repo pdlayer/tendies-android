@@ -44,14 +44,17 @@ object SysUiDepthController {
 
     private var appContext: Context? = null
     private var panelRef: WeakReference<ViewGroup>? = null
-    private var overlayRef: WeakReference<TendiesDepthOverlayView>? = null
+    private var coverSheetRef: WeakReference<TendiesLayerView>? = null
+    private var overlayRef: WeakReference<TendiesLayerView>? = null
     private var statusBarControllerRef: WeakReference<Any>? = null
     private var receiverRegistered = false
     private var shadeEventLogged = false
     private var syncRetryScheduled = false
+    private var coverSheetVisible = false
 
     @Volatile private var depthEnabled = true
     @Volatile private var aodSyncEnabled = true
+    @Volatile private var coverSheetEnabled = true
     @Volatile private var hasDepthContent = false
     @Volatile private var currentSysUiState = 0 // 0=SHADE, 1=KEYGUARD, 2=SHADE_LOCKED
     @Volatile private var currentDozing = false
@@ -68,12 +71,35 @@ object SysUiDepthController {
         panelRef = WeakReference(panelView)
         ensureReceiver(ctx)
 
+        var attachedNew = false
+        var coverSheet = coverSheetRef?.get()
+        if (coverSheet == null || coverSheet.parent !== panelView) {
+            (coverSheet?.parent as? ViewGroup)?.removeView(coverSheet)
+            coverSheet = TendiesLayerView(panelView.context, depthOnlyMode = false).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.GONE
+                alpha = 0f
+            }
+            panelView.addView(coverSheet, 0)
+            coverSheetRef = WeakReference(coverSheet)
+            attachedNew = true
+        } else if (panelView.indexOfChild(coverSheet) != 0) {
+            panelView.removeView(coverSheet)
+            panelView.addView(coverSheet, 0)
+        }
+
         var overlay = overlayRef?.get()
         val clockIdx = findClockViewIndex(panelView)
         val desiredIdx = if (clockIdx >= 0) (clockIdx + 1).coerceAtMost(panelView.childCount) else 1.coerceAtMost(panelView.childCount)
         if (overlay == null || overlay.parent !== panelView) {
             (overlay?.parent as? ViewGroup)?.removeView(overlay)
-            overlay = TendiesDepthOverlayView(panelView.context).apply {
+            overlay = TendiesLayerView(panelView.context, depthOnlyMode = true).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -85,13 +111,16 @@ object SysUiDepthController {
             }
             panelView.addView(overlay, desiredIdx)
             overlayRef = WeakReference(overlay)
-            XposedBridge.log("TendiesXposed: Attached depth overlay at idx=$desiredIdx (clockIdx=$clockIdx)")
-            syncFromProvider(ctx)
+            attachedNew = true
+            XposedBridge.log("TendiesXposed: Attached CoverSheet at idx=0 and DepthOverlay at idx=$desiredIdx (clockIdx=$clockIdx)")
         } else if (clockIdx >= 0 && panelView.indexOfChild(overlay) <= clockIdx) {
             panelView.removeView(overlay)
             val newIdx = (clockIdx + 1).coerceAtMost(panelView.childCount)
             panelView.addView(overlay, newIdx)
             XposedBridge.log("TendiesXposed: Repositioned depth overlay above clock at idx=$newIdx")
+        }
+        if (attachedNew) {
+            syncFromProvider(ctx)
         }
         updateOverlayState()
     }
@@ -121,13 +150,17 @@ object SysUiDepthController {
     fun onShadeExpansion(fraction: Float, expanded: Boolean, tracking: Boolean) {
         val ctx = appContext ?: return
         val barState = liveBarState()
-        if (!aodSyncEnabled || barState != 0 || currentDozing) return
+        if (barState != 0 || currentDozing) {
+            mainHandler.post { hideCoverSheet() }
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val stateChanged = expanded != lastShadeExpanded || tracking != lastShadeTracking
         val isEndpoint = fraction <= 0.01f || fraction >= 0.99f
         if (!stateChanged && !isEndpoint && kotlin.math.abs(fraction - lastShadeFraction) < 0.005f) return
         if (!stateChanged && !isEndpoint && now - lastShadeBroadcastMs < 16L) return
 
+        val prevFrac = lastShadeFraction
         lastShadeFraction = fraction
         lastShadeExpanded = expanded
         lastShadeTracking = tracking
@@ -138,6 +171,30 @@ object SysUiDepthController {
             XposedBridge.log("TendiesXposed: Shade event frac=$fraction exp=$expanded track=$tracking barState=$barState")
         }
 
+        mainHandler.post {
+            val cover = coverSheetRef?.get()
+            if (cover != null && coverSheetEnabled && hasDepthContent && fraction > 0.005f) {
+                if (!coverSheetVisible) {
+                    coverSheetVisible = true
+                    cover.setPosterState(PosterState.UNLOCK, animate = false)
+                    cover.visibility = View.VISIBLE
+                    cover.setActive(true)
+                }
+                cover.alpha = (fraction / 0.22f).coerceIn(0f, 1f)
+                cover.translationY = if (cover.height > 0) -(1f - fraction) * cover.height * 0.08f else 0f
+                if (tracking) {
+                    cover.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction)
+                } else if (fraction >= 0.45f || (expanded && fraction >= prevFrac)) {
+                    cover.setPosterState(PosterState.LOCKED, animate = true)
+                } else {
+                    cover.setPosterState(PosterState.UNLOCK, animate = true)
+                }
+            } else {
+                hideCoverSheet()
+            }
+        }
+
+        if (!aodSyncEnabled) return
         val intent = Intent(TendiesRepository.ACTION_SHADE_EXPANSION).apply {
             setPackage("com.pdlayer.tendies")
             putExtra("fraction", fraction)
@@ -145,6 +202,17 @@ object SysUiDepthController {
             putExtra("tracking", tracking)
         }
         runCatching { ctx.sendBroadcast(intent) }
+    }
+
+    private fun hideCoverSheet() {
+        val cover = coverSheetRef?.get() ?: return
+        if (coverSheetVisible || cover.visibility != View.GONE) {
+            coverSheetVisible = false
+            cover.setActive(false)
+            cover.visibility = View.GONE
+            cover.alpha = 0f
+            cover.translationY = 0f
+        }
     }
 
     fun onDozingChanged(ctx: Context?, dozing: Boolean) {
@@ -194,12 +262,14 @@ object SysUiDepthController {
                 val activeId = bundle.getString("activeId") ?: ""
                 depthEnabled = bundle.getBoolean("depthEnabled", true)
                 aodSyncEnabled = bundle.getBoolean("aodSyncEnabled", true)
+                coverSheetEnabled = bundle.getBoolean("coverSheetEnabled", true)
                 val filesJson = bundle.getString("filesJson") ?: "[]"
 
-                if (activeId.isEmpty() || !depthEnabled) {
+                if (activeId.isEmpty() || (!depthEnabled && !coverSheetEnabled)) {
                     hasDepthContent = false
                     mainHandler.post {
                         overlayRef?.get()?.setPackage(null)
+                        coverSheetRef?.get()?.setPackage(null)
                         updateOverlayState()
                     }
                     return@runCatching
@@ -255,10 +325,11 @@ object SysUiDepthController {
                 } else null
                 hasDepthContent = pkg != null
                 syncRetryScheduled = false
-                XposedBridge.log("TendiesXposed: Synced activeId=$activeId docs=${docs.size} depth=$depthEnabled")
+                XposedBridge.log("TendiesXposed: Synced activeId=$activeId docs=${docs.size} files=${arr.length()} depth=$depthEnabled cover=$coverSheetEnabled")
 
                 mainHandler.post {
                     overlayRef?.get()?.setPackage(pkg)
+                    coverSheetRef?.get()?.setPackage(pkg)
                     updateOverlayState()
                 }
             }.onFailure {
@@ -272,6 +343,9 @@ object SysUiDepthController {
     }
 
     private fun updateOverlayState() {
+        if (currentSysUiState != 0 || currentDozing || !coverSheetEnabled) {
+            hideCoverSheet()
+        }
         val overlay = overlayRef?.get() ?: return
         val shouldShow = depthEnabled && hasDepthContent && currentSysUiState == 1
         overlay.visibility = if (shouldShow) View.VISIBLE else View.GONE
@@ -281,7 +355,7 @@ object SysUiDepthController {
             currentSysUiState == 1 -> PosterState.LOCKED
             else -> PosterState.UNLOCK
         }
-        overlay.setPosterState(posterState)
+        overlay.setPosterState(posterState, animate = true)
     }
 
     private fun broadcastSysUiState(force: Boolean) {
@@ -313,8 +387,11 @@ object SysUiDepthController {
     }
 }
 
-private class TendiesDepthOverlayView(context: Context) : View(context) {
-    private val renderer = CamlRenderer(depthOnlyMode = true)
+private class TendiesLayerView(
+    context: Context,
+    private val depthOnlyMode: Boolean
+) : View(context) {
+    private val renderer = CamlRenderer(depthOnlyMode = depthOnlyMode)
     private val tiltController = TiltSensorController(context) { tx, ty -> renderer.setTilt(tx, ty) }
     private val choreographer = Choreographer.getInstance()
     private var active = false
@@ -341,11 +418,16 @@ private class TendiesDepthOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun setPosterState(state: PosterState) {
+    fun setPosterState(state: PosterState, animate: Boolean = true) {
         if (renderer.getState() != state) {
-            renderer.setState(state, animate = true)
+            renderer.setState(state, animate = animate)
             invalidate()
         }
+    }
+
+    fun setInteractiveBlend(from: PosterState, to: PosterState, progress: Float) {
+        renderer.setInteractiveBlend(from, to, progress)
+        invalidate()
     }
 
     fun setActive(isActive: Boolean) {
@@ -387,6 +469,10 @@ private class TendiesDepthOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         if (active && hasPkg) {
             renderer.stepAndDraw(canvas, width, height, fitInside = false)
+            if (!depthOnlyMode) {
+                // Subtle 20% scrim keeps One UI notification text legible over bright wallpapers
+                canvas.drawColor(0x33000000)
+            }
         }
     }
 }

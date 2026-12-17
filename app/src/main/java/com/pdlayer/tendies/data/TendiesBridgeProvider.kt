@@ -49,7 +49,12 @@ class TendiesBridgeProvider : ContentProvider() {
                 activeDir.walkTopDown().forEach { f ->
                     if (f.isFile && !f.path.contains("__MACOSX") && !f.name.startsWith("._")) {
                         val lower = f.name.lowercase()
-                        if (lower == "main.caml" || lower.endsWith(".png")) {
+                        if (lower == "main.caml" ||
+                            lower.endsWith(".png") ||
+                            lower.endsWith(".jpg") ||
+                            lower.endsWith(".jpeg") ||
+                            lower.endsWith(".webp")
+                        ) {
                             val rel = f.relativeTo(activeDir).path.replace(File.separatorChar, '/')
                             filesArray.put(rel)
                         }
@@ -62,6 +67,7 @@ class TendiesBridgeProvider : ContentProvider() {
             putString("activeId", activeId)
             putBoolean("depthEnabled", repo.isDepthEnabled())
             putBoolean("aodSyncEnabled", repo.isAodSyncEnabled())
+            putBoolean("coverSheetEnabled", repo.isCoverSheetEnabled())
             putString("filesJson", filesArray.toString())
         }
     }

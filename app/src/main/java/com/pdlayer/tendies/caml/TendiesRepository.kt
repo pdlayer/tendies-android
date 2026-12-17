@@ -22,6 +22,7 @@ class TendiesRepository(private val context: Context) {
         private const val KEY_ACTIVE_ID = "active_tendie_id"
         private const val KEY_DEPTH_ENABLED = "depth_enabled"
         private const val KEY_AOD_SYNC_ENABLED = "aod_sync_enabled"
+        private const val KEY_COVER_SHEET_ENABLED = "cover_sheet_enabled"
     }
 
     private val rootStore = File(context.filesDir, "tendies").apply { mkdirs() }
@@ -42,6 +43,13 @@ class TendiesRepository(private val context: Context) {
 
     fun setAodSyncEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AOD_SYNC_ENABLED, enabled).apply()
+        notifyChanged()
+    }
+
+    fun isCoverSheetEnabled(): Boolean = prefs.getBoolean(KEY_COVER_SHEET_ENABLED, true)
+
+    fun setCoverSheetEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COVER_SHEET_ENABLED, enabled).apply()
         notifyChanged()
     }
 
