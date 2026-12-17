@@ -8,6 +8,9 @@ import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.lang.reflect.Proxy
+import java.util.Collections
+import java.util.WeakHashMap
 
 class TendiesXposedEntry : IXposedHookLoadPackage {
 
@@ -53,12 +56,19 @@ class TendiesXposedEntry : IXposedHookLoadPackage {
         runCatching {
             val sbcCls = XposedHelpers.findClass("com.android.systemui.statusbar.StatusBarStateControllerImpl", cl)
             fun extractCtx(obj: Any): Context? {
+                SysUiDepthController.setStatusBarStateController(obj)
                 return runCatching {
                     XposedHelpers.getObjectField(obj, "mContext") as? Context
                 }.getOrNull() ?: SysUiDepthController.getPanelContext()
             }
 
-            XposedBridge.hookAllMethods(sbcCls, "setState", object : XC_MethodHook() {
+            XposedBridge.hookAllConstructors(sbcCls, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    SysUiDepthController.setStatusBarStateController(param.thisObject)
+                }
+            })
+
+            val h1 = XposedBridge.hookAllMethods(sbcCls, "setState", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val state = param.args.firstOrNull() as? Int ?: return
                     SysUiDepthController.onStatusBarState(extractCtx(param.thisObject), state)
@@ -78,21 +88,44 @@ class TendiesXposedEntry : IXposedHookLoadPackage {
                     SysUiDepthController.onDozeAmount(extractCtx(param.thisObject), amount)
                 }
             }
-            XposedBridge.hookAllMethods(sbcCls, "setDozeAmountInternal", dozeHook)
-            XposedBridge.hookAllMethods(sbcCls, "setAndReportDozeAmount", dozeHook)
-            XposedBridge.log("TendiesXposed: Hooked StatusBarStateControllerImpl")
+            val h2 = XposedBridge.hookAllMethods(sbcCls, "setDozeAmountInternal", dozeHook)
+            val h3 = XposedBridge.hookAllMethods(sbcCls, "setAndReportDozeAmount", dozeHook)
+            XposedBridge.log("TendiesXposed: Hooked StatusBarStateControllerImpl (setState=${h1.size} doze=${h2.size + h3.size})")
         }.onFailure {
             XposedBridge.log("TendiesXposed: StatusBarStateControllerImpl hook failed: ${it.message}")
         }
 
         runCatching {
             val esmCls = XposedHelpers.findClass("com.android.systemui.shade.ShadeExpansionStateManager", cl)
-            XposedBridge.hookAllMethods(esmCls, "onPanelExpansionChanged", object : XC_MethodHook() {
+            val listenerCls = XposedHelpers.findClass("com.android.systemui.shade.ShadeExpansionListener", cl)
+            val registeredManagers = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Any, Boolean>()))
+
+            fun attachListener(manager: Any) {
+                if (!registeredManagers.add(manager)) return
+                val proxy = Proxy.newProxyInstance(cl, arrayOf(listenerCls)) { _, method, args ->
+                    if (method.name == "onPanelExpansionChanged") {
+                        val ev = args?.firstOrNull()
+                        if (ev != null) {
+                            val fraction = XposedHelpers.getFloatField(ev, "fraction")
+                            val expanded = XposedHelpers.getBooleanField(ev, "expanded")
+                            val tracking = XposedHelpers.getBooleanField(ev, "tracking")
+                            SysUiDepthController.onShadeExpansion(fraction, expanded, tracking)
+                        }
+                    }
+                    null
+                }
+                XposedHelpers.callMethod(manager, "addExpansionListener", proxy)
+                XposedBridge.log("TendiesXposed: Registered ShadeExpansionListener proxy")
+            }
+
+            XposedBridge.hookAllConstructors(esmCls, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val fraction = param.args.getOrNull(0) as? Float ?: return
-                    val expanded = param.args.getOrNull(1) as? Boolean ?: (fraction > 0.5f)
-                    val tracking = param.args.getOrNull(2) as? Boolean ?: false
-                    SysUiDepthController.onShadeExpansion(fraction, expanded, tracking)
+                    attachListener(param.thisObject)
+                }
+            })
+            XposedBridge.hookAllMethods(esmCls, "addExpansionListener", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    attachListener(param.thisObject)
                 }
             })
             XposedBridge.log("TendiesXposed: Hooked ShadeExpansionStateManager")

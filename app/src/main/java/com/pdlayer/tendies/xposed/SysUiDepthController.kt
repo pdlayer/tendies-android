@@ -22,6 +22,7 @@ import com.pdlayer.tendies.caml.TendiesPackage
 import com.pdlayer.tendies.caml.TendiesRepository
 import com.pdlayer.tendies.caml.TiltSensorController
 import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
@@ -44,7 +45,10 @@ object SysUiDepthController {
     private var appContext: Context? = null
     private var panelRef: WeakReference<ViewGroup>? = null
     private var overlayRef: WeakReference<TendiesDepthOverlayView>? = null
+    private var statusBarControllerRef: WeakReference<Any>? = null
     private var receiverRegistered = false
+    private var shadeEventLogged = false
+    private var syncRetryScheduled = false
 
     @Volatile private var depthEnabled = true
     @Volatile private var aodSyncEnabled = true
@@ -94,17 +98,30 @@ object SysUiDepthController {
 
     fun getPanelContext(): Context? = appContext ?: panelRef?.get()?.context
 
+    fun setStatusBarStateController(obj: Any) {
+        statusBarControllerRef = WeakReference(obj)
+    }
+
+    private fun liveBarState(): Int {
+        val ctrl = statusBarControllerRef?.get() ?: return currentSysUiState
+        return runCatching { XposedHelpers.callMethod(ctrl, "getState") as? Int }.getOrNull() ?: currentSysUiState
+    }
+
     fun onStatusBarState(ctx: Context?, state: Int) {
         if (ctx != null && appContext == null) appContext = ctx.applicationContext ?: ctx
         currentSysUiState = state
         if (state != 0) lastShadeFraction = 0f
+        if (state == 1 && !hasDepthContent && depthEnabled) {
+            appContext?.let { syncFromProvider(it) }
+        }
         mainHandler.post { updateOverlayState() }
         broadcastSysUiState(force = true)
     }
 
     fun onShadeExpansion(fraction: Float, expanded: Boolean, tracking: Boolean) {
         val ctx = appContext ?: return
-        if (!aodSyncEnabled || currentSysUiState != 0 || currentDozing) return
+        val barState = liveBarState()
+        if (!aodSyncEnabled || barState != 0 || currentDozing) return
         val now = SystemClock.uptimeMillis()
         val stateChanged = expanded != lastShadeExpanded || tracking != lastShadeTracking
         val isEndpoint = fraction <= 0.01f || fraction >= 0.99f
@@ -115,6 +132,11 @@ object SysUiDepthController {
         lastShadeExpanded = expanded
         lastShadeTracking = tracking
         lastShadeBroadcastMs = now
+
+        if (!shadeEventLogged) {
+            shadeEventLogged = true
+            XposedBridge.log("TendiesXposed: Shade event frac=$fraction exp=$expanded track=$tracking barState=$barState")
+        }
 
         val intent = Intent(TendiesRepository.ACTION_SHADE_EXPANSION).apply {
             setPackage("com.pdlayer.tendies")
@@ -232,6 +254,8 @@ object SysUiDepthController {
                     TendiesPackage(activeId, activeId, pkgDir, docs, null)
                 } else null
                 hasDepthContent = pkg != null
+                syncRetryScheduled = false
+                XposedBridge.log("TendiesXposed: Synced activeId=$activeId docs=${docs.size} depth=$depthEnabled")
 
                 mainHandler.post {
                     overlayRef?.get()?.setPackage(pkg)
@@ -239,6 +263,10 @@ object SysUiDepthController {
                 }
             }.onFailure {
                 XposedBridge.log("TendiesXposed: syncFromProvider failed: ${it.message}")
+                if (!syncRetryScheduled) {
+                    syncRetryScheduled = true
+                    mainHandler.postDelayed({ syncFromProvider(ctx) }, 2500L)
+                }
             }
         }
     }

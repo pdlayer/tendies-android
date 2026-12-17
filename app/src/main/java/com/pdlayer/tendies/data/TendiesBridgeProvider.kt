@@ -22,12 +22,14 @@ class TendiesBridgeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     private fun enforceCallerAllowed() {
+        val pkg = callingPackage
+        if (pkg == "com.android.systemui" || pkg == "com.pdlayer.tendies") return
         val uid = Binder.getCallingUid()
         if (uid == Process.myUid() || uid == 0 || uid == Process.SYSTEM_UID) return
         val ctx = context ?: throw SecurityException("No context")
         val pkgs = ctx.packageManager.getPackagesForUid(uid)
         if (pkgs?.contains("com.android.systemui") == true) return
-        throw SecurityException("Caller uid=$uid is not authorized")
+        throw SecurityException("Caller uid=$uid pkg=$pkg is not authorized")
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {

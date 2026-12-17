@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
+import android.util.Log
 import android.view.Choreographer
 import android.view.SurfaceHolder
 import com.pdlayer.tendies.caml.CamlRenderer
@@ -116,6 +117,7 @@ class TendiesWallpaperService : WallpaperService() {
                             else -> PosterState.UNLOCK
                         }
                         if (renderer.getState() != desired) {
+                            Log.d("TendiesWallpaper", "SysUI state=$state dozing=$dozing doze=$dozeAmount -> $desired")
                             renderer.setState(desired, animate = true)
                         }
                     }
@@ -126,12 +128,17 @@ class TendiesWallpaperService : WallpaperService() {
                         val expanded = intent.getBooleanExtra("expanded", false)
                         val tracking = intent.getBooleanExtra("tracking", false)
                         if (tracking) {
+                            if (!shadeActive && fraction > 0.005f) {
+                                Log.d("TendiesWallpaper", "Shade drag start frac=$fraction")
+                            }
                             shadeActive = fraction > 0.005f
                             renderer.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction)
                         } else if (expanded || fraction >= 0.35f) {
+                            Log.d("TendiesWallpaper", "Shade settle LOCKED frac=$fraction exp=$expanded")
                             shadeActive = true
                             renderer.setState(PosterState.LOCKED, animate = true)
                         } else {
+                            Log.d("TendiesWallpaper", "Shade settle UNLOCK frac=$fraction exp=$expanded")
                             shadeActive = false
                             renderer.setState(PosterState.UNLOCK, animate = true)
                         }
