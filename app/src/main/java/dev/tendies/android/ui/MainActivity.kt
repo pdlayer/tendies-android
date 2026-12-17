@@ -110,6 +110,17 @@ class MainActivity : AppCompatActivity() {
         val active = repo.getActivePackage()
         adapter.submitList(list, active?.id)
         binding.previewView.setPackage(active)
+        binding.tvStats.text = if (active != null) {
+            val frames = active.documents.sumOf { doc ->
+                fun countFrames(l: dev.tendies.android.caml.CaLayer): Int =
+                    l.animations.sumOf { it.imageFrames.size } + l.sublayers.sumOf { countFrames(it) }
+                countFrames(doc.rootLayer)
+            }
+            val states = active.documents.flatMap { it.states.keys }.distinct().size
+            "${active.displayName} • ${frames}f • ${states} states"
+        } else {
+            "No .tendies imported"
+        }
         val checked = binding.toggleState.checkedButtonId
         val st = when (checked) {
             R.id.btnStateSleep -> PosterState.SLEEP

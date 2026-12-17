@@ -9,6 +9,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.SurfaceHolder
@@ -24,8 +27,17 @@ class TendiesWallpaperService : WallpaperService() {
         private val repo = TendiesRepository(applicationContext)
         private val renderer = CamlRenderer()
         private val choreographer = Choreographer.getInstance()
+        private val keyguardManager by lazy {
+            getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        }
+        private val powerManager by lazy {
+            getSystemService(Context.POWER_SERVICE) as? PowerManager
+        }
+
         private var visible = false
         private var hasPackage = false
+        private var lastPollMs = 0L
+
         private val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#B0B0B8")
             textAlign = Paint.Align.CENTER
@@ -35,6 +47,11 @@ class TendiesWallpaperService : WallpaperService() {
         private val frameCallback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (!visible) return
+                val now = SystemClock.uptimeMillis()
+                if (now - lastPollMs >= 120L) {
+                    lastPollMs = now
+                    syncStateFromSystem(animate = true)
+                }
                 drawFrame()
                 choreographer.postFrameCallback(this)
             }
@@ -44,13 +61,16 @@ class TendiesWallpaperService : WallpaperService() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> renderer.setState(PosterState.SLEEP, animate = false)
-                    Intent.ACTION_SCREEN_ON -> {
-                        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                        val target = if (km?.isKeyguardLocked == true) PosterState.LOCKED else PosterState.UNLOCK
-                        renderer.setState(target, animate = true)
-                    }
+                    Intent.ACTION_SCREEN_ON -> syncStateFromSystem(animate = true)
                     Intent.ACTION_USER_PRESENT -> renderer.setState(PosterState.UNLOCK, animate = true)
-                    TendiesRepository.ACTION_RELOAD -> loadActivePackage()
+                }
+            }
+        }
+
+        private val reloadReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == TendiesRepository.ACTION_RELOAD) {
+                    loadActivePackage()
                 }
             }
         }
@@ -58,28 +78,45 @@ class TendiesWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             loadActivePackage()
-            val filter = IntentFilter().apply {
+
+            val sysFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
-                addAction(TendiesRepository.ACTION_RELOAD)
             }
+            val reloadFilter = IntentFilter(TendiesRepository.ACTION_RELOAD)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(systemReceiver, sysFilter, Context.RECEIVER_EXPORTED)
+                registerReceiver(reloadReceiver, reloadFilter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                registerReceiver(systemReceiver, filter)
+                registerReceiver(systemReceiver, sysFilter)
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(reloadReceiver, reloadFilter)
             }
+        }
+
+        override fun onCommand(
+            action: String?,
+            x: Int,
+            y: Int,
+            z: Int,
+            extras: Bundle?,
+            resultRequested: Boolean
+        ): Bundle? {
+            when (action) {
+                "android.wallpaper.keyguardgoingaway" -> renderer.setState(PosterState.UNLOCK, animate = true)
+                "android.wallpaper.wakingup" -> syncStateFromSystem(animate = true)
+                "android.wallpaper.goingtosleep" -> renderer.setState(PosterState.SLEEP, animate = true)
+            }
+            return super.onCommand(action, x, y, z, extras, resultRequested)
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) {
-                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                val target = if (km?.isKeyguardLocked == true) PosterState.LOCKED else PosterState.UNLOCK
-                if (renderer.getState() != target) {
-                    renderer.setState(target, animate = true)
-                }
+                syncStateFromSystem(animate = true)
                 choreographer.removeFrameCallback(frameCallback)
                 choreographer.postFrameCallback(frameCallback)
             } else {
@@ -95,14 +132,29 @@ class TendiesWallpaperService : WallpaperService() {
         override fun onDestroy() {
             choreographer.removeFrameCallback(frameCallback)
             runCatching { unregisterReceiver(systemReceiver) }
+            runCatching { unregisterReceiver(reloadReceiver) }
             renderer.release()
             super.onDestroy()
+        }
+
+        private fun syncStateFromSystem(animate: Boolean) {
+            val interactive = powerManager?.isInteractive ?: true
+            val locked = keyguardManager?.isKeyguardLocked ?: false
+            val desired = when {
+                !interactive -> PosterState.SLEEP
+                locked -> PosterState.LOCKED
+                else -> PosterState.UNLOCK
+            }
+            if (renderer.getState() != desired) {
+                renderer.setState(desired, animate = animate)
+            }
         }
 
         private fun loadActivePackage() {
             val pkg = repo.getActivePackage()
             hasPackage = pkg != null
             renderer.setPackage(pkg)
+            syncStateFromSystem(animate = false)
             if (visible) drawFrame()
         }
 
@@ -120,7 +172,12 @@ class TendiesWallpaperService : WallpaperService() {
                         renderer.stepAndDraw(canvas, canvas.width, canvas.height)
                     } else {
                         canvas.drawColor(0xFF0E0E10.toInt())
-                        canvas.drawText("Import a .tendies file in Tendies", canvas.width / 2f, canvas.height / 2f, emptyPaint)
+                        canvas.drawText(
+                            "Import a .tendies file in Tendies",
+                            canvas.width / 2f,
+                            canvas.height / 2f,
+                            emptyPaint
+                        )
                     }
                 }
             } catch (_: Throwable) {

@@ -18,6 +18,16 @@ enum class PosterState(val camlName: String) {
     }
 }
 
+enum class LayerKind {
+    BASIC,
+    TEXT,
+    GRADIENT,
+    TRANSFORM,
+    REPLICATOR,
+    EMITTER,
+    BACKDROP
+}
+
 data class CaColor(val r: Float, val g: Float, val b: Float, val a: Float = 1f) {
     fun toArgb(): Int {
         val ai = (a.coerceIn(0f, 1f) * 255f).toInt()
@@ -36,12 +46,14 @@ data class CaKeyframeAnim(
     val autoreverses: Boolean,
     val speed: Float,
     val imageFrames: List<String> = emptyList(),
-    val floatValues: List<Float> = emptyList()
+    val floatValues: List<Float> = emptyList(),
+    val keyTimes: List<Float> = emptyList()
 )
 
 data class CaLayer(
     val id: String,
     val name: String,
+    val kind: LayerKind = LayerKind.BASIC,
     val boundsW: Float,
     val boundsH: Float,
     val posX: Float,
@@ -55,18 +67,41 @@ data class CaLayer(
     val masksToBounds: Boolean = false,
     val cornerRadius: Float = 0f,
     val backgroundColor: CaColor? = null,
+    val borderWidth: Float = 0f,
+    val borderColor: CaColor? = null,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
+    val rotationXDeg: Float = 0f,
+    val rotationYDeg: Float = 0f,
     val rotationZDeg: Float = 0f,
+    val blendMode: String? = null,
     val contentSrc: String? = null,
+    // CATextLayer
+    val textString: String? = null,
+    val fontSize: Float = 24f,
+    val textColor: CaColor? = null,
+    val textAlignment: String = "center",
+    // CAGradientLayer
+    val gradientType: String = "axial",
+    val gradientColors: List<CaColor> = emptyList(),
+    val gradientStartX: Float = 0.5f,
+    val gradientStartY: Float = 0f,
+    val gradientEndX: Float = 0.5f,
+    val gradientEndY: Float = 1f,
+    // CAReplicatorLayer
+    val instanceCount: Int = 1,
+    val instanceOffsetX: Float = 0f,
+    val instanceOffsetY: Float = 0f,
+    val instanceRotZDeg: Float = 0f,
+    val instanceAlphaOffset: Float = 0f,
     val animations: List<CaKeyframeAnim> = emptyList(),
     val sublayers: List<CaLayer> = emptyList()
 )
 
 data class CaSpringSpec(
-    val stiffness: Float = 300f,
-    val damping: Float = 38f,
-    val mass: Float = 1.5f
+    val stiffness: Float = 280f,
+    val damping: Float = 32f,
+    val mass: Float = 1.4f
 )
 
 data class CaDocument(

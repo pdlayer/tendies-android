@@ -8,6 +8,16 @@ import java.util.UUID
 
 object CamlParser {
 
+    private val LAYER_TAGS = mapOf(
+        "CALayer" to LayerKind.BASIC,
+        "CATextLayer" to LayerKind.TEXT,
+        "CAGradientLayer" to LayerKind.GRADIENT,
+        "CATransformLayer" to LayerKind.TRANSFORM,
+        "CAReplicatorLayer" to LayerKind.REPLICATOR,
+        "CAEmitterLayer" to LayerKind.EMITTER,
+        "CABackdropLayer" to LayerKind.BACKDROP
+    )
+
     fun parseDocument(caDir: File, role: String): CaDocument? {
         val mainCaml = File(caDir, "main.caml")
         if (!mainCaml.exists()) return null
@@ -19,10 +29,11 @@ object CamlParser {
 
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "CALayer") {
-                    val states = mutableMapOf<PosterState, Map<String, Map<String, Float>>>()
+                if (event == XmlPullParser.START_TAG && parser.name in LAYER_TAGS) {
+                    val rawStates = mutableMapOf<String, Pair<String?, Map<String, Map<String, Float>>>>()
                     val transitions = mutableMapOf<String, CaSpringSpec>()
-                    val root = parseCALayer(parser, states, transitions)
+                    val root = parseCALayer(parser, LAYER_TAGS.getValue(parser.name), rawStates, transitions)
+                    val resolvedStates = resolveStateInheritance(rawStates)
                     val w = if (root.boundsW > 0f) root.boundsW else 390f
                     val h = if (root.boundsH > 0f) root.boundsH else 844f
                     return CaDocument(
@@ -31,7 +42,7 @@ object CamlParser {
                         rootLayer = root,
                         docWidth = w,
                         docHeight = h,
-                        states = states,
+                        states = resolvedStates,
                         transitions = transitions
                     )
                 }
@@ -43,7 +54,8 @@ object CamlParser {
 
     private fun parseCALayer(
         parser: XmlPullParser,
-        statesOut: MutableMap<PosterState, Map<String, Map<String, Float>>>,
+        kind: LayerKind,
+        rawStatesOut: MutableMap<String, Pair<String?, Map<String, Map<String, Float>>>>,
         transitionsOut: MutableMap<String, CaSpringSpec>
     ): CaLayer {
         val id = parser.getAttributeValue(null, "id") ?: UUID.randomUUID().toString()
@@ -67,6 +79,8 @@ object CamlParser {
         val masksToBounds = parseBool(parser.getAttributeValue(null, "masksToBounds"), false)
         val cornerRadius = parser.getAttributeValue(null, "cornerRadius")?.toFloatOrNull() ?: 0f
         val bgColor = parseColor(parser.getAttributeValue(null, "backgroundColor"))
+        val borderWidth = parser.getAttributeValue(null, "borderWidth")?.toFloatOrNull() ?: 0f
+        val borderColor = parseColor(parser.getAttributeValue(null, "borderColor"))
 
         var scaleX = parser.getAttributeValue(null, "transform.scale.x")?.toFloatOrNull()
             ?: parser.getAttributeValue(null, "transform.scale.xy")?.toFloatOrNull()
@@ -74,24 +88,67 @@ object CamlParser {
         var scaleY = parser.getAttributeValue(null, "transform.scale.y")?.toFloatOrNull()
             ?: parser.getAttributeValue(null, "transform.scale.xy")?.toFloatOrNull()
             ?: 1f
+        var rotX = parser.getAttributeValue(null, "transform.rotation.x")?.toFloatOrNull()?.let {
+            Math.toDegrees(it.toDouble()).toFloat()
+        } ?: 0f
+        var rotY = parser.getAttributeValue(null, "transform.rotation.y")?.toFloatOrNull()?.let {
+            Math.toDegrees(it.toDouble()).toFloat()
+        } ?: 0f
         var rotZ = parser.getAttributeValue(null, "transform.rotation.z")?.toFloatOrNull()?.let {
             Math.toDegrees(it.toDouble()).toFloat()
         } ?: 0f
 
         val transformAttr = parser.getAttributeValue(null, "transform")
         if (!transformAttr.isNullOrBlank()) {
-            val scaleMatch = Regex("""scale\(\s*([-\d.]+)\s*,\s*([-\d.]+)""").find(transformAttr)
-            if (scaleMatch != null) {
-                scaleX = scaleMatch.groupValues[1].toFloatOrNull() ?: scaleX
-                scaleY = scaleMatch.groupValues[2].toFloatOrNull() ?: scaleY
+            Regex("""scale\(\s*([-\d.]+)\s*,\s*([-\d.]+)""").find(transformAttr)?.let { m ->
+                scaleX = m.groupValues[1].toFloatOrNull() ?: scaleX
+                scaleY = m.groupValues[2].toFloatOrNull() ?: scaleY
             }
-            val rotMatch = Regex("""rotate\(\s*([-\d.]+)deg\s*\)""").find(transformAttr)
-            if (rotMatch != null) {
-                rotZ = rotMatch.groupValues[1].toFloatOrNull() ?: rotZ
+            Regex("""rotate\(\s*([-\d.]+)deg\s*\)""").find(transformAttr)?.let { m ->
+                rotZ = m.groupValues[1].toFloatOrNull() ?: rotZ
+            }
+            Regex("""rotate\(\s*([-\d.]+)deg\s*,\s*0\s*,\s*1\s*,\s*0\s*\)""").find(transformAttr)?.let { m ->
+                rotY = m.groupValues[1].toFloatOrNull() ?: rotY
+            }
+            Regex("""rotate\(\s*([-\d.]+)deg\s*,\s*1\s*,\s*0\s*,\s*0\s*\)""").find(transformAttr)?.let { m ->
+                rotX = m.groupValues[1].toFloatOrNull() ?: rotX
+            }
+        }
+
+        // CATextLayer attrs
+        var textString = parser.getAttributeValue(null, "string")
+        val fontSize = parser.getAttributeValue(null, "fontSize")?.toFloatOrNull() ?: 24f
+        val textColor = parseColor(parser.getAttributeValue(null, "foregroundColor"))
+        val textAlignment = parser.getAttributeValue(null, "alignmentMode") ?: "center"
+
+        // CAGradientLayer attrs
+        val gradientType = parser.getAttributeValue(null, "type") ?: "axial"
+        val startPt = parseFloatList(parser.getAttributeValue(null, "startPoint"))
+        val endPt = parseFloatList(parser.getAttributeValue(null, "endPoint"))
+        val gradStartX = startPt.getOrElse(0) { 0.5f }
+        val gradStartY = startPt.getOrElse(1) { 0f }
+        val gradEndX = endPt.getOrElse(0) { 0.5f }
+        val gradEndY = endPt.getOrElse(1) { 1f }
+        val gradientColors = mutableListOf<CaColor>()
+
+        // CAReplicatorLayer attrs
+        val instanceCount = parser.getAttributeValue(null, "instanceCount")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val instanceAlphaOffset = parser.getAttributeValue(null, "instanceAlphaOffset")?.toFloatOrNull() ?: 0f
+        var instanceOffsetX = 0f
+        var instanceOffsetY = 0f
+        var instanceRotZDeg = 0f
+        parser.getAttributeValue(null, "instanceTransform")?.let { itAttr ->
+            Regex("""translate\(\s*([-\d.]+)\s*,\s*([-\d.]+)""").find(itAttr)?.let { m ->
+                instanceOffsetX = m.groupValues[1].toFloatOrNull() ?: 0f
+                instanceOffsetY = m.groupValues[2].toFloatOrNull() ?: 0f
+            }
+            Regex("""rotate\(\s*([-\d.]+)deg\s*\)""").find(itAttr)?.let { m ->
+                instanceRotZDeg = m.groupValues[1].toFloatOrNull() ?: 0f
             }
         }
 
         var contentSrc: String? = null
+        var blendMode: String? = null
         val animations = mutableListOf<CaKeyframeAnim>()
         val sublayers = mutableListOf<CaLayer>()
 
@@ -109,9 +166,19 @@ object CamlParser {
                             contentSrc = parseContents(parser) ?: contentSrc
                         }
                     }
+                    "compositingFilter" -> {
+                        blendMode = parser.getAttributeValue(null, "filter") ?: parser.getAttributeValue(null, "name")
+                        skipElement(parser)
+                    }
+                    "string" -> {
+                        textString = parser.getAttributeValue(null, "value") ?: readElementText(parser)
+                    }
+                    "colors" -> {
+                        gradientColors.addAll(parseGradientColors(parser))
+                    }
                     "animations" -> animations.addAll(parseAnimations(parser))
-                    "sublayers" -> sublayers.addAll(parseSublayers(parser, statesOut, transitionsOut))
-                    "states" -> parseStates(parser, statesOut)
+                    "sublayers" -> sublayers.addAll(parseSublayers(parser, rawStatesOut, transitionsOut))
+                    "states" -> parseStates(parser, rawStatesOut)
                     "stateTransitions" -> parseStateTransitions(parser, transitionsOut)
                     else -> skipElement(parser)
                 }
@@ -122,6 +189,7 @@ object CamlParser {
         return CaLayer(
             id = id,
             name = name,
+            kind = kind,
             boundsW = boundsW,
             boundsH = boundsH,
             posX = posX,
@@ -135,10 +203,30 @@ object CamlParser {
             masksToBounds = masksToBounds,
             cornerRadius = cornerRadius,
             backgroundColor = bgColor,
+            borderWidth = borderWidth,
+            borderColor = borderColor,
             scaleX = scaleX,
             scaleY = scaleY,
+            rotationXDeg = rotX,
+            rotationYDeg = rotY,
             rotationZDeg = rotZ,
+            blendMode = blendMode,
             contentSrc = contentSrc,
+            textString = textString,
+            fontSize = fontSize,
+            textColor = textColor,
+            textAlignment = textAlignment,
+            gradientType = gradientType,
+            gradientColors = gradientColors,
+            gradientStartX = gradStartX,
+            gradientStartY = gradStartY,
+            gradientEndX = gradEndX,
+            gradientEndY = gradEndY,
+            instanceCount = instanceCount,
+            instanceOffsetX = instanceOffsetX,
+            instanceOffsetY = instanceOffsetY,
+            instanceRotZDeg = instanceRotZDeg,
+            instanceAlphaOffset = instanceAlphaOffset,
             animations = animations,
             sublayers = sublayers
         )
@@ -157,17 +245,30 @@ object CamlParser {
         return src
     }
 
+    private fun parseGradientColors(parser: XmlPullParser): List<CaColor> {
+        val result = mutableListOf<CaColor>()
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.START_TAG && parser.name == "CGColor") {
+                parseColor(parser.getAttributeValue(null, "value"))?.let { result.add(it) }
+            }
+            event = parser.next()
+        }
+        return result
+    }
+
     private fun parseSublayers(
         parser: XmlPullParser,
-        statesOut: MutableMap<PosterState, Map<String, Map<String, Float>>>,
+        rawStatesOut: MutableMap<String, Pair<String?, Map<String, Map<String, Float>>>>,
         transitionsOut: MutableMap<String, CaSpringSpec>
     ): List<CaLayer> {
         val result = mutableListOf<CaLayer>()
         val depth = parser.depth
         var event = parser.next()
         while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
-            if (event == XmlPullParser.START_TAG && parser.name == "CALayer") {
-                result.add(parseCALayer(parser, statesOut, transitionsOut))
+            if (event == XmlPullParser.START_TAG && parser.name in LAYER_TAGS) {
+                result.add(parseCALayer(parser, LAYER_TAGS.getValue(parser.name), rawStatesOut, transitionsOut))
             }
             event = parser.next()
         }
@@ -190,21 +291,45 @@ object CamlParser {
                 val repeatCount = if (repeatInf) Float.POSITIVE_INFINITY else (repeatAttr.toFloatOrNull() ?: 1f)
                 val autoreverses = parseBool(parser.getAttributeValue(null, "autoreverses"), false)
                 val speed = parser.getAttributeValue(null, "speed")?.toFloatOrNull() ?: 1f
+                val fromVal = parser.getAttributeValue(null, "fromValue")?.toFloatOrNull()
+                val toVal = parser.getAttributeValue(null, "toValue")?.toFloatOrNull()
 
                 val images = mutableListOf<String>()
                 val floats = mutableListOf<Float>()
+                val keyTimes = mutableListOf<Float>()
+                var inKeyTimes = false
                 val animDepth = parser.depth
                 var inner = parser.next()
                 while (!(inner == XmlPullParser.END_TAG && parser.depth == animDepth)) {
                     if (inner == XmlPullParser.START_TAG) {
                         when (parser.name) {
+                            "keyTimes" -> inKeyTimes = true
                             "CGImage" -> parser.getAttributeValue(null, "src")?.let { images.add(it) }
-                            "real", "integer" -> parser.getAttributeValue(null, "value")?.toFloatOrNull()?.let { floats.add(it) }
+                            "real", "integer" -> {
+                                val v = parser.getAttributeValue(null, "value")?.toFloatOrNull()
+                                if (v != null) {
+                                    if (inKeyTimes) keyTimes.add(v) else floats.add(v)
+                                }
+                            }
                         }
+                    } else if (inner == XmlPullParser.END_TAG && parser.name == "keyTimes") {
+                        inKeyTimes = false
                     }
                     inner = parser.next()
                 }
-                if (type == "CAKeyframeAnimation" && keyPath.isNotBlank()) {
+                if (type == "CABasicAnimation" && keyPath.isNotBlank() && fromVal != null && toVal != null) {
+                    result.add(
+                        CaKeyframeAnim(
+                            keyPath = keyPath,
+                            duration = duration.coerceAtLeast(0.016f),
+                            repeatInfinite = repeatInf,
+                            repeatCount = repeatCount,
+                            autoreverses = autoreverses,
+                            speed = speed,
+                            floatValues = listOf(fromVal, toVal)
+                        )
+                    )
+                } else if (type == "CAKeyframeAnimation" && keyPath.isNotBlank()) {
                     result.add(
                         CaKeyframeAnim(
                             keyPath = keyPath,
@@ -214,7 +339,8 @@ object CamlParser {
                             autoreverses = autoreverses,
                             speed = speed,
                             imageFrames = images,
-                            floatValues = floats
+                            floatValues = floats,
+                            keyTimes = keyTimes
                         )
                     )
                 }
@@ -226,13 +352,14 @@ object CamlParser {
 
     private fun parseStates(
         parser: XmlPullParser,
-        statesOut: MutableMap<PosterState, Map<String, Map<String, Float>>>
+        rawStatesOut: MutableMap<String, Pair<String?, Map<String, Map<String, Float>>>>
     ) {
         val depth = parser.depth
         var event = parser.next()
         while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
             if (event == XmlPullParser.START_TAG && parser.name == "LKState") {
-                val state = PosterState.fromCamlName(parser.getAttributeValue(null, "name"))
+                val stateName = parser.getAttributeValue(null, "name")
+                val basedOn = parser.getAttributeValue(null, "basedOn")
                 val targetMap = mutableMapOf<String, MutableMap<String, Float>>()
                 val stateDepth = parser.depth
                 var inner = parser.next()
@@ -261,12 +388,37 @@ object CamlParser {
                     }
                     inner = parser.next()
                 }
-                if (state != null) {
-                    statesOut[state] = targetMap
+                if (!stateName.isNullOrBlank()) {
+                    rawStatesOut[stateName] = basedOn to targetMap
                 }
             }
             event = parser.next()
         }
+    }
+
+    private fun resolveStateInheritance(
+        raw: Map<String, Pair<String?, Map<String, Map<String, Float>>>>
+    ): Map<PosterState, Map<String, Map<String, Float>>> {
+        val out = mutableMapOf<PosterState, Map<String, Map<String, Float>>>()
+        for ((name, _) in raw) {
+            val ps = PosterState.fromCamlName(name) ?: continue
+            val merged = mutableMapOf<String, MutableMap<String, Float>>()
+            val chain = mutableListOf<String>()
+            var cur: String? = name
+            val visited = mutableSetOf<String>()
+            while (cur != null && visited.add(cur)) {
+                chain.add(cur)
+                cur = raw[cur]?.first
+            }
+            for (sName in chain.asReversed()) {
+                val overrides = raw[sName]?.second ?: continue
+                for ((tid, props) in overrides) {
+                    merged.getOrPut(tid) { mutableMapOf() }.putAll(props)
+                }
+            }
+            out[ps] = merged
+        }
+        return out
     }
 
     private fun parseStateTransitions(
@@ -283,9 +435,9 @@ object CamlParser {
                 var inner = parser.next()
                 while (!(inner == XmlPullParser.END_TAG && parser.depth == elDepth)) {
                     if (inner == XmlPullParser.START_TAG && parser.name == "animation") {
-                        val stiffness = parser.getAttributeValue(null, "stiffness")?.toFloatOrNull() ?: 300f
-                        val damping = parser.getAttributeValue(null, "damping")?.toFloatOrNull() ?: 38f
-                        val mass = parser.getAttributeValue(null, "mass")?.toFloatOrNull() ?: 1.5f
+                        val stiffness = parser.getAttributeValue(null, "stiffness")?.toFloatOrNull() ?: 280f
+                        val damping = parser.getAttributeValue(null, "damping")?.toFloatOrNull() ?: 32f
+                        val mass = parser.getAttributeValue(null, "mass")?.toFloatOrNull() ?: 1.4f
                         if (targetId.isNotBlank() && key.isNotBlank()) {
                             transitionsOut["$targetId:$key"] = CaSpringSpec(stiffness, damping, mass)
                         }
@@ -295,6 +447,17 @@ object CamlParser {
             }
             event = parser.next()
         }
+    }
+
+    private fun readElementText(parser: XmlPullParser): String {
+        val sb = StringBuilder()
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.TEXT) sb.append(parser.text)
+            event = parser.next()
+        }
+        return sb.toString()
     }
 
     private fun skipElement(parser: XmlPullParser) {
