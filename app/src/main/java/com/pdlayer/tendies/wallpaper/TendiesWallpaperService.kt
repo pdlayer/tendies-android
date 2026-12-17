@@ -186,6 +186,7 @@ class TendiesWallpaperService : WallpaperService() {
                 syncDarkMode()
                 syncStateFromSystem(animate = true)
                 syncTiltSensor()
+                renderer.resetStepClock()
                 choreographer.removeFrameCallback(frameCallback)
                 choreographer.postFrameCallback(frameCallback)
             } else {
@@ -246,6 +247,7 @@ class TendiesWallpaperService : WallpaperService() {
         private fun loadActivePackage() {
             val pkg = repo.getActivePackage()
             hasPackage = pkg != null
+            renderer.setAnimSpeed(repo.getAnimSpeed())
             renderer.setPackage(pkg)
             syncDarkMode()
             syncStateFromSystem(animate = false)

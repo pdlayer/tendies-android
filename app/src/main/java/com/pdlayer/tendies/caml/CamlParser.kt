@@ -699,11 +699,17 @@ object CamlParser {
                 var inner = parser.next()
                 while (!(inner == XmlPullParser.END_TAG && parser.depth == elDepth)) {
                     if (inner == XmlPullParser.START_TAG && parser.name == "animation") {
-                        val stiffness = parser.getAttributeValue(null, "stiffness")?.toFloatOrNull() ?: 280f
-                        val damping = parser.getAttributeValue(null, "damping")?.toFloatOrNull() ?: 32f
-                        val mass = parser.getAttributeValue(null, "mass")?.toFloatOrNull() ?: 1.4f
+                        val stiffness = parser.getAttributeValue(null, "stiffness")?.toFloatOrNull() ?: 75f
+                        val damping = parser.getAttributeValue(null, "damping")?.toFloatOrNull() ?: 21f
+                        val mass = parser.getAttributeValue(null, "mass")?.toFloatOrNull() ?: 1.8f
                         if (targetId.isNotBlank() && key.isNotBlank()) {
-                            transitionsOut["$targetId:$key"] = CaSpringSpec(stiffness, damping, mass)
+                            val spec = CaSpringSpec(stiffness, damping, mass)
+                            if (key == "transform.scale.xy") {
+                                transitionsOut["$targetId:transform.scale.x"] = spec
+                                transitionsOut["$targetId:transform.scale.y"] = spec
+                            } else {
+                                transitionsOut["$targetId:$key"] = spec
+                            }
                         }
                     }
                     inner = parser.next()

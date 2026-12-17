@@ -6,7 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.widget.SeekBar
 import android.widget.Toast
+import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -102,6 +105,24 @@ class MainActivity : AppCompatActivity() {
         binding.swCoverSheet.setOnCheckedChangeListener { _, isChecked ->
             repo.setCoverSheetEnabled(isChecked)
         }
+
+        val initialSpeed = repo.getAnimSpeed()
+        binding.previewView.setAnimSpeed(initialSpeed)
+        binding.tvAnimSpeed.text = String.format(Locale.US, "Speed: %.2f×", initialSpeed)
+        binding.sbAnimSpeed.progress = ((initialSpeed - 0.25f) / 0.05f).roundToInt().coerceIn(0, 25)
+        binding.sbAnimSpeed.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val speed = 0.25f + progress * 0.05f
+                binding.tvAnimSpeed.text = String.format(Locale.US, "Speed: %.2f×", speed)
+                binding.previewView.setAnimSpeed(speed)
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                val progress = seekBar?.progress ?: return
+                val speed = 0.25f + progress * 0.05f
+                repo.setAnimSpeed(speed)
+            }
+        })
 
         binding.btnRestartSysUi.setOnClickListener {
             AlertDialog.Builder(this)

@@ -18,9 +18,11 @@ import android.os.SystemClock
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 class CamlRenderer(private val depthOnlyMode: Boolean = false) {
@@ -37,6 +39,7 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
     private var pkg: TendiesPackage? = null
     private var currentState: PosterState = PosterState.LOCKED
     private var isDarkMode: Boolean = false
+    private var animSpeed: Float = 0.85f
     private var animStartMs: Long = SystemClock.uptimeMillis()
     private var lastStepMs: Long = SystemClock.uptimeMillis()
 
@@ -140,6 +143,10 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
     fun setState(state: PosterState, animate: Boolean) {
         currentState = state
         applyStateTargets(state, animate)
+    }
+
+    fun setAnimSpeed(speed: Float) {
+        animSpeed = speed.coerceIn(0.2f, 2.0f)
     }
 
     fun resetStepClock() {
@@ -369,7 +376,7 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
         smoothTiltX += (targetTiltX - smoothTiltX) * k
         smoothTiltY += (targetTiltY - smoothTiltY) * k
 
-        stepSprings(dt)
+        stepSprings(dt * animSpeed)
         stepEmitters(dt)
 
         for (doc in currentPkg.documents) {
@@ -437,17 +444,60 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
     }
 
     private fun stepSprings(dt: Float) {
+        if (dt <= 0f) return
+        val dtD = dt.toDouble()
         for ((layerId, propMap) in springs) {
             for ((key, sv) in propMap) {
                 if (sv.value == sv.target && sv.velocity == 0f) continue
                 val spec = mergedTransitions["$layerId:$key"] ?: CaSpringSpec()
-                val force = -spec.stiffness * (sv.value - sv.target) - spec.damping * sv.velocity
-                val accel = force / spec.mass.coerceAtLeast(0.1f)
-                sv.velocity += accel * dt
-                sv.value += sv.velocity * dt
-                if (abs(sv.value - sv.target) < 0.01f && abs(sv.velocity) < 0.05f) {
+                val k = max(spec.stiffness.toDouble(), 1.0)
+                val m = max(spec.mass.toDouble(), 0.1)
+                val c = max(spec.damping.toDouble(), 0.1)
+
+                val omega0 = sqrt(k / m)
+                val zeta = c / (2.0 * sqrt(k * m))
+                val x0 = (sv.value - sv.target).toDouble()
+                val v0 = sv.velocity.toDouble()
+
+                val x: Double
+                val v: Double
+                when {
+                    zeta < 0.999 -> {
+                        val omegaD = omega0 * sqrt(1.0 - zeta * zeta)
+                        val e = exp(-zeta * omega0 * dtD)
+                        val a = x0
+                        val b = (v0 + zeta * omega0 * x0) / omegaD
+                        val cosW = cos(omegaD * dtD)
+                        val sinW = sin(omegaD * dtD)
+                        x = e * (a * cosW + b * sinW)
+                        v = e * ((b * omegaD - a * zeta * omega0) * cosW - (a * omegaD + b * zeta * omega0) * sinW)
+                    }
+                    zeta <= 1.001 -> {
+                        val e = exp(-omega0 * dtD)
+                        val a = x0
+                        val b = v0 + omega0 * x0
+                        x = e * (a + b * dtD)
+                        v = e * (b - omega0 * (a + b * dtD))
+                    }
+                    else -> {
+                        val s = omega0 * sqrt(zeta * zeta - 1.0)
+                        val r1 = -zeta * omega0 + s
+                        val r2 = -zeta * omega0 - s
+                        val c1 = (v0 - r2 * x0) / (r1 - r2)
+                        val c2 = x0 - c1
+                        val e1 = exp(r1 * dtD)
+                        val e2 = exp(r2 * dtD)
+                        x = c1 * e1 + c2 * e2
+                        v = c1 * r1 * e1 + c2 * r2 * e2
+                    }
+                }
+
+                if (abs(x) < 0.002 && abs(v) < 0.005) {
                     sv.value = sv.target
                     sv.velocity = 0f
+                } else {
+                    sv.value = (sv.target + x).toFloat()
+                    sv.velocity = v.toFloat()
                 }
             }
         }

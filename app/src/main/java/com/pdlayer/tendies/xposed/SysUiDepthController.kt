@@ -263,6 +263,7 @@ object SysUiDepthController {
                 depthEnabled = bundle.getBoolean("depthEnabled", true)
                 aodSyncEnabled = bundle.getBoolean("aodSyncEnabled", true)
                 coverSheetEnabled = bundle.getBoolean("coverSheetEnabled", true)
+                val animSpeed = bundle.getFloat("animSpeed", 0.85f)
                 val filesJson = bundle.getString("filesJson") ?: "[]"
 
                 if (activeId.isEmpty() || (!depthEnabled && !coverSheetEnabled)) {
@@ -328,8 +329,14 @@ object SysUiDepthController {
                 XposedBridge.log("TendiesXposed: Synced activeId=$activeId docs=${docs.size} files=${arr.length()} depth=$depthEnabled cover=$coverSheetEnabled")
 
                 mainHandler.post {
-                    overlayRef?.get()?.setPackage(pkg)
-                    coverSheetRef?.get()?.setPackage(pkg)
+                    overlayRef?.get()?.apply {
+                        setAnimSpeed(animSpeed)
+                        setPackage(pkg)
+                    }
+                    coverSheetRef?.get()?.apply {
+                        setAnimSpeed(animSpeed)
+                        setPackage(pkg)
+                    }
                     updateOverlayState()
                 }
             }.onFailure {
@@ -408,6 +415,10 @@ private class TendiesLayerView(
     init {
         setWillNotDraw(false)
         syncDarkMode()
+    }
+
+    fun setAnimSpeed(speed: Float) {
+        renderer.setAnimSpeed(speed)
     }
 
     fun setPackage(pkg: TendiesPackage?) {

@@ -126,9 +126,9 @@ data class CaLayer(
 )
 
 data class CaSpringSpec(
-    val stiffness: Float = 280f,
-    val damping: Float = 32f,
-    val mass: Float = 1.4f
+    val stiffness: Float = 75f,
+    val damping: Float = 21f,
+    val mass: Float = 1.8f
 )
 
 data class CaParallaxRule(
