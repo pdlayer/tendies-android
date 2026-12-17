@@ -10,6 +10,24 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Tendies">
 
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="Tendies Depth Effect (over lockscreen clock) &amp; Live AOD/Keyguard Sync for One UI" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
+        <provider
+            android:name=".data.TendiesBridgeProvider"
+            android:authorities="com.pdlayer.tendies.bridge"
+            android:exported="true" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

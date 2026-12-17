@@ -19,6 +19,7 @@ import com.pdlayer.tendies.caml.TendiesPackage
 import com.pdlayer.tendies.caml.TendiesRepository
 import com.pdlayer.tendies.databinding.ActivityMainBinding
 import com.pdlayer.tendies.wallpaper.TendiesWallpaperService
+import com.pdlayer.tendies.xposed.XposedStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -74,6 +75,8 @@ class MainActivity : AppCompatActivity() {
             openLiveWallpaperPicker()
         }
 
+        setupRootAndLspControls()
+
         handleIncomingIntent(intent)
         refreshListAndPreview()
 
@@ -82,6 +85,53 @@ class MainActivity : AppCompatActivity() {
                 updateStatsText()
                 delay(500L)
             }
+        }
+    }
+
+    private fun setupRootAndLspControls() {
+        binding.swDepthEffect.isChecked = repo.isDepthEnabled()
+        binding.swAodSync.isChecked = repo.isAodSyncEnabled()
+
+        binding.swDepthEffect.setOnCheckedChangeListener { _, isChecked ->
+            repo.setDepthEnabled(isChecked)
+        }
+        binding.swAodSync.setOnCheckedChangeListener { _, isChecked ->
+            repo.setAodSyncEnabled(isChecked)
+        }
+
+        binding.btnRestartSysUi.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Restart SystemUI?")
+                .setMessage("Applies LSPosed Depth Effect & AOD hooks immediately.")
+                .setPositiveButton("Restart") { _, _ ->
+                    lifecycleScope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "killall com.android.systemui"))
+                                p.waitFor() == 0
+                            }.getOrDefault(false)
+                        }
+                        if (!ok) {
+                            Toast.makeText(this@MainActivity, "Root shell failed", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        val lspActive = XposedStatus.isModuleActive()
+        lifecycleScope.launch {
+            val hasRoot = withContext(Dispatchers.IO) {
+                runCatching {
+                    val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
+                    p.waitFor() == 0
+                }.getOrDefault(false)
+            }
+            binding.btnRestartSysUi.isEnabled = hasRoot
+            val rootStr = if (hasRoot) "Root: ✓" else "Root: ✗"
+            val lspStr = if (lspActive) "LSPosed: ✓ Active" else "LSPosed: Enable in Manager"
+            binding.tvXposedStatus.text = "$rootStr • $lspStr"
         }
     }
 

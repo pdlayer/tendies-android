@@ -11,8 +11,8 @@ android {
         applicationId = "com.pdlayer.tendies"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
     }
 
     buildTypes {
@@ -40,6 +40,7 @@ android {
 }
 
 dependencies {
+    compileOnly("de.robv.android.xposed:api:82")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

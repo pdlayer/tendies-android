@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.Camera
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
@@ -21,7 +23,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
-class CamlRenderer {
+class CamlRenderer(private val depthOnlyMode: Boolean = false) {
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -76,6 +78,7 @@ class CamlRenderer {
     )
 
     private val emittersByLayer = mutableMapOf<String, MutableList<EmitterCellRuntime>>()
+    private val cutoutCheckCache = mutableMapOf<String, Boolean>()
 
     private data class SpringVal(var value: Float, var target: Float, var velocity: Float = 0f)
     private val springs = mutableMapOf<String, MutableMap<String, SpringVal>>()
@@ -91,6 +94,7 @@ class CamlRenderer {
         parallaxByLayerName.clear()
         stateControlledKeys.clear()
         emittersByLayer.clear()
+        cutoutCheckCache.clear()
         targetTiltX = 0f
         targetTiltY = 0f
         smoothTiltX = 0f
@@ -159,6 +163,7 @@ class CamlRenderer {
         parallaxByLayerName.clear()
         stateControlledKeys.clear()
         emittersByLayer.clear()
+        cutoutCheckCache.clear()
         springs.clear()
     }
 
@@ -279,7 +284,9 @@ class CamlRenderer {
             fpsWindowStartMs = now
         }
 
-        canvas.drawColor(0xFF0E0E10.toInt())
+        if (!depthOnlyMode) {
+            canvas.drawColor(0xFF0E0E10.toInt())
+        }
         val currentPkg = pkg ?: return
 
         val k = (dt * 10f).coerceAtMost(1f)
@@ -446,7 +453,7 @@ class CamlRenderer {
                 canvas.clipRect(0f, 0f, w, h)
             }
 
-            if (layer.backgroundColor != null && w > 0f && h > 0f) {
+            if (!depthOnlyMode && layer.backgroundColor != null && w > 0f && h > 0f) {
                 fillPaint.shader = null
                 fillPaint.color = layer.backgroundColor.toArgb()
                 fillPaint.alpha = (fillPaint.alpha * copyAlpha).toInt()
@@ -458,13 +465,13 @@ class CamlRenderer {
                 }
             }
 
-            if (layer.kind == LayerKind.GRADIENT && layer.gradientColors.size >= 2 && w > 0f && h > 0f) {
+            if (!depthOnlyMode && layer.kind == LayerKind.GRADIENT && layer.gradientColors.size >= 2 && w > 0f && h > 0f) {
                 drawGradient(canvas, layer, w, h, cornerR, copyAlpha)
             }
 
             if (w > 0f && h > 0f) {
                 val bmp = resolveBitmapNonBlocking(layer.id, elapsedSec)
-                if (bmp != null) {
+                if (bmp != null && (!depthOnlyMode || isCutoutLayer(layer, bmp))) {
                     bitmapPaint.alpha = (copyAlpha * 255f).toInt()
                     bitmapPaint.blendMode = resolveBlendMode(layer.blendMode)
                     drawBitmapWithGravity(canvas, bmp, w, h, layer.contentsGravity)
@@ -476,7 +483,7 @@ class CamlRenderer {
                 drawEmitter(canvas, layer, w, h, copyAlpha)
             }
 
-            if (layer.kind == LayerKind.TEXT && !layer.textString.isNullOrEmpty() && w > 0f && h > 0f) {
+            if (!depthOnlyMode && layer.kind == LayerKind.TEXT && !layer.textString.isNullOrEmpty() && w > 0f && h > 0f) {
                 textPaint.color = layer.textColor?.toArgb() ?: 0xFFFFFFFF.toInt()
                 textPaint.alpha = (textPaint.alpha * copyAlpha).toInt()
                 textPaint.textSize = layer.fontSize
@@ -494,7 +501,7 @@ class CamlRenderer {
                 canvas.drawText(layer.textString, tx, ty, textPaint)
             }
 
-            if (layer.borderWidth > 0f && layer.borderColor != null && w > 0f && h > 0f) {
+            if (!depthOnlyMode && layer.borderWidth > 0f && layer.borderColor != null && w > 0f && h > 0f) {
                 strokePaint.color = layer.borderColor.toArgb()
                 strokePaint.alpha = (strokePaint.alpha * copyAlpha).toInt()
                 strokePaint.strokeWidth = layer.borderWidth
@@ -526,6 +533,28 @@ class CamlRenderer {
 
             canvas.restore()
         }
+    }
+
+    private fun isCutoutLayer(layer: CaLayer, bmp: Bitmap): Boolean {
+        if (layer.blendMode?.contains("multiply", ignoreCase = true) == true) return false
+        if (!bmp.hasAlpha()) return false
+        cutoutCheckCache[layer.id]?.let { return it }
+        val bw = bmp.width
+        val bh = bmp.height
+        if (bw < 6 || bh < 6) return false
+        var transparentCount = 0
+        for (ry in 0 until 4) {
+            val y = ((ry + 0.5f) / 4f * (bh * 0.40f)).toInt().coerceIn(0, bh - 1)
+            for (rx in 0 until 6) {
+                val x = ((0.05f + rx / 5f * 0.90f) * bw).toInt().coerceIn(0, bw - 1)
+                if (Color.alpha(bmp.getPixel(x, y)) < 128) {
+                    transparentCount++
+                }
+            }
+        }
+        val result = transparentCount >= 4
+        cutoutCheckCache[layer.id] = result
+        return result
     }
 
     private fun drawBitmapWithGravity(

@@ -15,18 +15,43 @@ class TendiesRepository(private val context: Context) {
 
     companion object {
         const val ACTION_RELOAD = "com.pdlayer.tendies.ACTION_RELOAD"
+        const val ACTION_CONFIG_CHANGED = "com.pdlayer.tendies.ACTION_CONFIG_CHANGED"
+        const val ACTION_SYSUI_STATE = "com.pdlayer.tendies.ACTION_SYSUI_STATE"
         private const val PREFS_NAME = "tendies_prefs"
         private const val KEY_ACTIVE_ID = "active_tendie_id"
+        private const val KEY_DEPTH_ENABLED = "depth_enabled"
+        private const val KEY_AOD_SYNC_ENABLED = "aod_sync_enabled"
     }
 
     private val rootStore = File(context.filesDir, "tendies").apply { mkdirs() }
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun getTendiesRootDir(): File = rootStore
+
     fun getActiveId(): String? = prefs.getString(KEY_ACTIVE_ID, null)
+
+    fun isDepthEnabled(): Boolean = prefs.getBoolean(KEY_DEPTH_ENABLED, true)
+
+    fun setDepthEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEPTH_ENABLED, enabled).apply()
+        notifyChanged()
+    }
+
+    fun isAodSyncEnabled(): Boolean = prefs.getBoolean(KEY_AOD_SYNC_ENABLED, true)
+
+    fun setAodSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AOD_SYNC_ENABLED, enabled).apply()
+        notifyChanged()
+    }
 
     fun setActiveId(id: String) {
         prefs.edit().putString(KEY_ACTIVE_ID, id).apply()
+        notifyChanged()
+    }
+
+    private fun notifyChanged() {
         context.sendBroadcast(Intent(ACTION_RELOAD).setPackage(context.packageName))
+        context.sendBroadcast(Intent(ACTION_CONFIG_CHANGED))
     }
 
     fun getActivePackage(): TendiesPackage? {
@@ -46,7 +71,7 @@ class TendiesRepository(private val context: Context) {
         if (getActiveId() == id) {
             val next = listPackages().firstOrNull()
             prefs.edit().putString(KEY_ACTIVE_ID, next?.id).apply()
-            context.sendBroadcast(Intent(ACTION_RELOAD).setPackage(context.packageName))
+            notifyChanged()
         }
     }
 
