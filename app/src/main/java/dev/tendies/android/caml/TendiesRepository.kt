@@ -118,7 +118,12 @@ class TendiesRepository(private val context: Context) {
     private fun findCaDirectories(root: File): List<File> {
         val result = mutableListOf<File>()
         root.walkTopDown().forEach { f ->
-            if (f.isDirectory && f.name.endsWith(".ca", ignoreCase = true) && File(f, "main.caml").exists()) {
+            if (f.isDirectory &&
+                !f.path.contains("__MACOSX") &&
+                !f.name.startsWith("._") &&
+                f.name.endsWith(".ca", ignoreCase = true) &&
+                File(f, "main.caml").exists()
+            ) {
                 result.add(f)
             }
         }
@@ -161,7 +166,8 @@ class TendiesRepository(private val context: Context) {
             var entry = zis.nextEntry
             while (entry != null) {
                 val name = entry.name
-                if (!name.contains("__MACOSX") && !name.endsWith(".DS_Store")) {
+                val baseName = name.substringAfterLast('/')
+                if (!name.contains("__MACOSX") && baseName != ".DS_Store" && !baseName.startsWith("._")) {
                     val outFile = File(destDir, name)
                     val canonicalOut = outFile.canonicalPath
                     if (!canonicalOut.startsWith(canonicalDest)) {

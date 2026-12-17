@@ -14,11 +14,14 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import dev.tendies.android.R
 import dev.tendies.android.caml.PosterState
+import dev.tendies.android.caml.SharedFrameCache
 import dev.tendies.android.caml.TendiesPackage
 import dev.tendies.android.caml.TendiesRepository
 import dev.tendies.android.databinding.ActivityMainBinding
 import dev.tendies.android.wallpaper.TendiesWallpaperService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -27,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var repo: TendiesRepository
     private lateinit var adapter: TendieAdapter
+    private var activePackage: TendiesPackage? = null
 
     private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -72,6 +76,29 @@ class MainActivity : AppCompatActivity() {
 
         handleIncomingIntent(intent)
         refreshListAndPreview()
+
+        lifecycleScope.launch {
+            while (isActive) {
+                updateStatsText()
+                delay(500L)
+            }
+        }
+    }
+
+    private fun updateStatsText() {
+        val active = activePackage
+        if (active == null) {
+            binding.tvStats.text = "No .tendies imported"
+            return
+        }
+        val (loaded, total) = SharedFrameCache.getProgress()
+        val fps = binding.previewView.getFps()
+        val gyro = if (active.documents.any { it.parallaxRules.isNotEmpty() }) " • Gyro" else ""
+        binding.tvStats.text = if (total > 0 && loaded < total) {
+            "${active.displayName} • Loading $loaded/$total$gyro"
+        } else {
+            "${active.displayName} • ${fps} FPS$gyro"
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -106,28 +133,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshListAndPreview() {
-        val list = repo.listPackages()
-        val active = repo.getActivePackage()
-        adapter.submitList(list, active?.id)
-        binding.previewView.setPackage(active)
-        binding.tvStats.text = if (active != null) {
-            val frames = active.documents.sumOf { doc ->
-                fun countFrames(l: dev.tendies.android.caml.CaLayer): Int =
-                    l.animations.sumOf { it.imageFrames.size } + l.sublayers.sumOf { countFrames(it) }
-                countFrames(doc.rootLayer)
+        lifecycleScope.launch {
+            val (list, active) = withContext(Dispatchers.IO) {
+                repo.listPackages() to repo.getActivePackage()
             }
-            val states = active.documents.flatMap { it.states.keys }.distinct().size
-            "${active.displayName} • ${frames}f • ${states} states"
-        } else {
-            "No .tendies imported"
+            activePackage = active
+            adapter.submitList(list, active?.id)
+            binding.previewView.setPackage(active)
+            updateStatsText()
+            val checked = binding.toggleState.checkedButtonId
+            val st = when (checked) {
+                R.id.btnStateSleep -> PosterState.SLEEP
+                R.id.btnStateUnlock -> PosterState.UNLOCK
+                else -> PosterState.LOCKED
+            }
+            binding.previewView.setPosterState(st, animate = false)
         }
-        val checked = binding.toggleState.checkedButtonId
-        val st = when (checked) {
-            R.id.btnStateSleep -> PosterState.SLEEP
-            R.id.btnStateUnlock -> PosterState.UNLOCK
-            else -> PosterState.LOCKED
-        }
-        binding.previewView.setPosterState(st, animate = false)
     }
 
     private fun confirmDelete(pkg: TendiesPackage) {

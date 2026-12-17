@@ -1,6 +1,7 @@
 package dev.tendies.android.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -10,6 +11,7 @@ import android.view.View
 import dev.tendies.android.caml.CamlRenderer
 import dev.tendies.android.caml.PosterState
 import dev.tendies.android.caml.TendiesPackage
+import dev.tendies.android.caml.TiltSensorController
 
 class TendiesPreviewView @JvmOverloads constructor(
     context: Context,
@@ -17,6 +19,7 @@ class TendiesPreviewView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     private val renderer = CamlRenderer()
+    private val tiltController = TiltSensorController(context) { tx, ty -> renderer.setTilt(tx, ty) }
     private val choreographer = Choreographer.getInstance()
     private var running = false
     private var hasPkg = false
@@ -34,9 +37,15 @@ class TendiesPreviewView @JvmOverloads constructor(
         }
     }
 
+    init {
+        syncDarkMode()
+    }
+
     fun setPackage(pkg: TendiesPackage?) {
         hasPkg = pkg != null
         renderer.setPackage(pkg)
+        syncDarkMode()
+        syncTiltSensor()
         invalidate()
     }
 
@@ -45,17 +54,55 @@ class TendiesPreviewView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun getFps(): Int = renderer.getFps()
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        running = true
-        choreographer.postFrameCallback(frameCallback)
+        startLoop()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) startLoop() else stopLoop()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        syncDarkMode()
     }
 
     override fun onDetachedFromWindow() {
-        running = false
-        choreographer.removeFrameCallback(frameCallback)
+        stopLoop()
+        tiltController.stop()
         renderer.release()
         super.onDetachedFromWindow()
+    }
+
+    private fun syncDarkMode() {
+        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        renderer.setDarkMode(dark)
+    }
+
+    private fun syncTiltSensor() {
+        if (running && renderer.hasParallax()) {
+            tiltController.start()
+        } else {
+            tiltController.stop()
+        }
+    }
+
+    private fun startLoop() {
+        if (running) return
+        running = true
+        syncTiltSensor()
+        choreographer.removeFrameCallback(frameCallback)
+        choreographer.postFrameCallback(frameCallback)
+    }
+
+    private fun stopLoop() {
+        running = false
+        syncTiltSensor()
+        choreographer.removeFrameCallback(frameCallback)
     }
 
     override fun onDraw(canvas: Canvas) {

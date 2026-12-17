@@ -18,6 +18,14 @@ object CamlParser {
         "CABackdropLayer" to LayerKind.BACKDROP
     )
 
+    private data class RawPropertyGroup(
+        val layerName: String,
+        val keyPath: String,
+        val vSleep: Float?,
+        val vLock: Float?,
+        val vHome: Float?
+    )
+
     fun parseDocument(caDir: File, role: String): CaDocument? {
         val mainCaml = File(caDir, "main.caml")
         if (!mainCaml.exists()) return null
@@ -32,8 +40,18 @@ object CamlParser {
                 if (event == XmlPullParser.START_TAG && parser.name in LAYER_TAGS) {
                     val rawStates = mutableMapOf<String, Pair<String?, Map<String, Map<String, Float>>>>()
                     val transitions = mutableMapOf<String, CaSpringSpec>()
-                    val root = parseCALayer(parser, LAYER_TAGS.getValue(parser.name), rawStates, transitions)
-                    val resolvedStates = resolveStateInheritance(rawStates)
+                    val parallaxRules = mutableListOf<CaParallaxRule>()
+                    val propGroups = mutableListOf<RawPropertyGroup>()
+                    val root = parseCALayer(
+                        parser,
+                        LAYER_TAGS.getValue(parser.name),
+                        rawStates,
+                        transitions,
+                        parallaxRules,
+                        propGroups
+                    )
+                    val (defaultStates, lightStates, darkStates) = resolveStateInheritance(rawStates)
+                    mergePropertyGroups(root, propGroups, defaultStates)
                     val w = if (root.boundsW > 0f) root.boundsW else 390f
                     val h = if (root.boundsH > 0f) root.boundsH else 844f
                     return CaDocument(
@@ -42,8 +60,11 @@ object CamlParser {
                         rootLayer = root,
                         docWidth = w,
                         docHeight = h,
-                        states = resolvedStates,
-                        transitions = transitions
+                        states = defaultStates,
+                        transitions = transitions,
+                        lightStates = lightStates,
+                        darkStates = darkStates,
+                        parallaxRules = parallaxRules
                     )
                 }
                 event = parser.next()
@@ -56,7 +77,9 @@ object CamlParser {
         parser: XmlPullParser,
         kind: LayerKind,
         rawStatesOut: MutableMap<String, Pair<String?, Map<String, Map<String, Float>>>>,
-        transitionsOut: MutableMap<String, CaSpringSpec>
+        transitionsOut: MutableMap<String, CaSpringSpec>,
+        parallaxOut: MutableList<CaParallaxRule>,
+        propGroupsOut: MutableList<RawPropertyGroup>
     ): CaLayer {
         val id = parser.getAttributeValue(null, "id") ?: UUID.randomUUID().toString()
         val name = parser.getAttributeValue(null, "name") ?: "Layer"
@@ -177,7 +200,10 @@ object CamlParser {
                         gradientColors.addAll(parseGradientColors(parser))
                     }
                     "animations" -> animations.addAll(parseAnimations(parser))
-                    "sublayers" -> sublayers.addAll(parseSublayers(parser, rawStatesOut, transitionsOut))
+                    "sublayers" -> sublayers.addAll(
+                        parseSublayers(parser, rawStatesOut, transitionsOut, parallaxOut, propGroupsOut)
+                    )
+                    "style" -> parseStyle(parser, parallaxOut, propGroupsOut)
                     "states" -> parseStates(parser, rawStatesOut)
                     "stateTransitions" -> parseStateTransitions(parser, transitionsOut)
                     else -> skipElement(parser)
@@ -261,14 +287,25 @@ object CamlParser {
     private fun parseSublayers(
         parser: XmlPullParser,
         rawStatesOut: MutableMap<String, Pair<String?, Map<String, Map<String, Float>>>>,
-        transitionsOut: MutableMap<String, CaSpringSpec>
+        transitionsOut: MutableMap<String, CaSpringSpec>,
+        parallaxOut: MutableList<CaParallaxRule>,
+        propGroupsOut: MutableList<RawPropertyGroup>
     ): List<CaLayer> {
         val result = mutableListOf<CaLayer>()
         val depth = parser.depth
         var event = parser.next()
         while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
             if (event == XmlPullParser.START_TAG && parser.name in LAYER_TAGS) {
-                result.add(parseCALayer(parser, LAYER_TAGS.getValue(parser.name), rawStatesOut, transitionsOut))
+                result.add(
+                    parseCALayer(
+                        parser,
+                        LAYER_TAGS.getValue(parser.name),
+                        rawStatesOut,
+                        transitionsOut,
+                        parallaxOut,
+                        propGroupsOut
+                    )
+                )
             }
             event = parser.next()
         }
@@ -280,7 +317,7 @@ object CamlParser {
         val depth = parser.depth
         var event = parser.next()
         while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
-            if (event == XmlPullParser.START_TAG && parser.name == "animation") {
+            if (event == XmlPullParser.START_TAG && (parser.name == "animation" || parser.name == "p")) {
                 val type = parser.getAttributeValue(null, "type") ?: ""
                 val keyPath = parser.getAttributeValue(null, "keyPath") ?: ""
                 val duration = parser.getAttributeValue(null, "duration")?.toFloatOrNull() ?: 1f
@@ -396,12 +433,149 @@ object CamlParser {
         }
     }
 
+    private fun parseStyle(
+        parser: XmlPullParser,
+        parallaxOut: MutableList<CaParallaxRule>,
+        propGroupsOut: MutableList<RawPropertyGroup>
+    ) {
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.START_TAG) {
+                when (parser.name) {
+                    "wallpaperParallaxGroups" -> parseParallaxGroups(parser, parallaxOut)
+                    "wallpaperPropertyGroups" -> parsePropertyGroups(parser, propGroupsOut)
+                    else -> skipElement(parser)
+                }
+            }
+            event = parser.next()
+        }
+    }
+
+    private fun parseParallaxGroups(parser: XmlPullParser, out: MutableList<CaParallaxRule>) {
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.START_TAG && parser.name == "NSDictionary") {
+                val dict = readNsDictionary(parser)
+                val layerName = dict["layerName"] ?: ""
+                val keyPath = dict["keyPath"] ?: ""
+                val axis = dict["axis"] ?: "x"
+                val minTo = dict["mapMinTo"]?.toFloatOrNull() ?: 0f
+                val maxTo = dict["mapMaxTo"]?.toFloatOrNull() ?: 0f
+                if (layerName.isNotBlank() && keyPath.isNotBlank()) {
+                    out.add(CaParallaxRule(layerName, keyPath, axis, minTo, maxTo))
+                }
+            }
+            event = parser.next()
+        }
+    }
+
+    private fun parsePropertyGroups(parser: XmlPullParser, out: MutableList<RawPropertyGroup>) {
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.START_TAG && parser.name == "NSDictionary") {
+                val dict = readNsDictionary(parser)
+                val layerName = dict["layerName"] ?: ""
+                val keyPath = dict["keyPath"] ?: ""
+                val vSleep = dict["v_sleep"]?.toFloatOrNull()
+                val vLock = dict["v_lock"]?.toFloatOrNull()
+                val vHome = dict["v_home"]?.toFloatOrNull()
+                if (layerName.isNotBlank() && keyPath.isNotBlank()) {
+                    out.add(RawPropertyGroup(layerName, keyPath, vSleep, vLock, vHome))
+                }
+            }
+            event = parser.next()
+        }
+    }
+
+    private fun readNsDictionary(parser: XmlPullParser): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.START_TAG) {
+                val key = parser.name
+                val v = parser.getAttributeValue(null, "value")
+                if (v != null) {
+                    result[key] = v
+                }
+            }
+            event = parser.next()
+        }
+        return result
+    }
+
+    private fun mergePropertyGroups(
+        root: CaLayer,
+        propGroups: List<RawPropertyGroup>,
+        defaultStates: MutableMap<PosterState, MutableMap<String, MutableMap<String, Float>>>
+    ) {
+        if (propGroups.isEmpty()) return
+        val byName = mutableMapOf<String, MutableList<Triple<String, Float, Float>>>()
+        fun collect(layer: CaLayer, accOffX: Float, accOffY: Float) {
+            byName.getOrPut(layer.name) { mutableListOf() }.add(Triple(layer.id, accOffX, accOffY))
+            val childOffX = accOffX + (layer.boundsW * layer.anchorX - layer.posX)
+            val childOffY = accOffY + (layer.boundsH * layer.anchorY - layer.posY)
+            for (sub in layer.sublayers) {
+                collect(sub, childOffX, childOffY)
+            }
+        }
+        collect(root, 0f, 0f)
+
+        for (pg in propGroups) {
+            val targets = byName[pg.layerName] ?: continue
+            for ((layerId, offX, offY) in targets) {
+                fun adj(v: Float): Float = when (pg.keyPath) {
+                    "position.x" -> v + offX
+                    "position.y" -> v + offY
+                    else -> v
+                }
+                pg.vSleep?.let { v ->
+                    defaultStates.getOrPut(PosterState.SLEEP) { mutableMapOf() }
+                        .getOrPut(layerId) { mutableMapOf() }
+                        .putIfAbsent(pg.keyPath, adj(v))
+                }
+                pg.vLock?.let { v ->
+                    defaultStates.getOrPut(PosterState.LOCKED) { mutableMapOf() }
+                        .getOrPut(layerId) { mutableMapOf() }
+                        .putIfAbsent(pg.keyPath, adj(v))
+                }
+                pg.vHome?.let { v ->
+                    defaultStates.getOrPut(PosterState.UNLOCK) { mutableMapOf() }
+                        .getOrPut(layerId) { mutableMapOf() }
+                        .putIfAbsent(pg.keyPath, adj(v))
+                }
+            }
+        }
+    }
+
     private fun resolveStateInheritance(
         raw: Map<String, Pair<String?, Map<String, Map<String, Float>>>>
-    ): Map<PosterState, Map<String, Map<String, Float>>> {
-        val out = mutableMapOf<PosterState, Map<String, Map<String, Float>>>()
+    ): Triple<
+        MutableMap<PosterState, MutableMap<String, MutableMap<String, Float>>>,
+        MutableMap<PosterState, MutableMap<String, MutableMap<String, Float>>>,
+        MutableMap<PosterState, MutableMap<String, MutableMap<String, Float>>>
+    > {
+        val defaults = mutableMapOf<PosterState, MutableMap<String, MutableMap<String, Float>>>()
+        val lights = mutableMapOf<PosterState, MutableMap<String, MutableMap<String, Float>>>()
+        val darks = mutableMapOf<PosterState, MutableMap<String, MutableMap<String, Float>>>()
+
         for ((name, _) in raw) {
-            val ps = PosterState.fromCamlName(name) ?: continue
+            val norm = name.trim().lowercase()
+            val (targetMap, ps) = when (norm) {
+                "sleep" -> defaults to PosterState.SLEEP
+                "locked" -> defaults to PosterState.LOCKED
+                "unlock" -> defaults to PosterState.UNLOCK
+                "sleep light" -> lights to PosterState.SLEEP
+                "locked light" -> lights to PosterState.LOCKED
+                "unlock light" -> lights to PosterState.UNLOCK
+                "sleep dark" -> darks to PosterState.SLEEP
+                "locked dark" -> darks to PosterState.LOCKED
+                "unlock dark" -> darks to PosterState.UNLOCK
+                else -> continue
+            }
             val merged = mutableMapOf<String, MutableMap<String, Float>>()
             val chain = mutableListOf<String>()
             var cur: String? = name
@@ -416,9 +590,9 @@ object CamlParser {
                     merged.getOrPut(tid) { mutableMapOf() }.putAll(props)
                 }
             }
-            out[ps] = merged
+            targetMap[ps] = merged
         }
-        return out
+        return Triple(defaults, lights, darks)
     }
 
     private fun parseStateTransitions(

@@ -1,12 +1,12 @@
 package dev.tendies.android.caml
 
+import android.graphics.Bitmap
+import android.graphics.BlendMode
 import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -18,7 +18,6 @@ import kotlin.math.max
 
 class CamlRenderer {
 
-    private val frameCache = FrameCache()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -29,8 +28,27 @@ class CamlRenderer {
 
     private var pkg: TendiesPackage? = null
     private var currentState: PosterState = PosterState.LOCKED
+    private var isDarkMode: Boolean = false
     private var animStartMs: Long = SystemClock.uptimeMillis()
     private var lastStepMs: Long = SystemClock.uptimeMillis()
+
+    // Gyro parallax state
+    private var targetTiltX: Float = 0f
+    private var targetTiltY: Float = 0f
+    private var smoothTiltX: Float = 0f
+    private var smoothTiltY: Float = 0f
+
+    // Rolling FPS counter
+    private var fpsWindowStartMs: Long = SystemClock.uptimeMillis()
+    private var fpsFrames: Int = 0
+    private var currentFps: Int = 0
+
+    // Pre-resolved File references & last valid decoded frame per layer (zero per-frame File allocations)
+    private val layerStaticFile = mutableMapOf<String, File>()
+    private val layerSequenceFiles = mutableMapOf<String, Pair<CaKeyframeAnim, List<File>>>()
+    private val lastBitmapByLayer = mutableMapOf<String, Bitmap>()
+    private val parallaxByLayerName = mutableMapOf<String, MutableList<CaParallaxRule>>()
+    private val stateControlledKeys = mutableSetOf<String>()
 
     private data class SpringVal(var value: Float, var target: Float, var velocity: Float = 0f)
     private val springs = mutableMapOf<String, MutableMap<String, SpringVal>>()
@@ -38,32 +56,89 @@ class CamlRenderer {
 
     fun setPackage(newPkg: TendiesPackage?) {
         pkg = newPkg
-        frameCache.clear()
         springs.clear()
         mergedTransitions.clear()
+        layerStaticFile.clear()
+        layerSequenceFiles.clear()
+        lastBitmapByLayer.clear()
+        parallaxByLayerName.clear()
+        stateControlledKeys.clear()
+        targetTiltX = 0f
+        targetTiltY = 0f
+        smoothTiltX = 0f
+        smoothTiltY = 0f
         animStartMs = SystemClock.uptimeMillis()
         lastStepMs = animStartMs
+        fpsWindowStartMs = animStartMs
+        fpsFrames = 0
+        currentFps = 0
+
         newPkg?.let { p ->
+            val allStatic = mutableListOf<File>()
+            val allSeq = mutableListOf<File>()
             for (doc in p.documents) {
                 mergedTransitions.putAll(doc.transitions)
-                initSprings(doc.rootLayer)
+                for (rule in doc.parallaxRules) {
+                    parallaxByLayerName.getOrPut(rule.layerName) { mutableListOf() }.add(rule)
+                }
+                collectStateKeys(doc.states)
+                collectStateKeys(doc.lightStates)
+                collectStateKeys(doc.darkStates)
+                initLayerData(doc, doc.rootLayer, allStatic, allSeq)
             }
             applyStateTargets(currentState, animate = false)
+            SharedFrameCache.preloadAll(allStatic, allSeq)
+        }
+    }
+
+    private fun collectStateKeys(stateGroup: Map<PosterState, Map<String, Map<String, Float>>>) {
+        for ((_, layerMap) in stateGroup) {
+            for ((layerId, props) in layerMap) {
+                for (kp in props.keys) {
+                    stateControlledKeys.add("$layerId:$kp")
+                }
+            }
         }
     }
 
     fun getState(): PosterState = currentState
+
+    fun getFps(): Int = currentFps
 
     fun setState(state: PosterState, animate: Boolean) {
         currentState = state
         applyStateTargets(state, animate)
     }
 
-    fun release() {
-        frameCache.shutdown()
+    fun setDarkMode(dark: Boolean) {
+        if (isDarkMode != dark) {
+            isDarkMode = dark
+            applyStateTargets(currentState, animate = true)
+        }
     }
 
-    private fun initSprings(layer: CaLayer) {
+    fun setTilt(x: Float, y: Float) {
+        targetTiltX = x.coerceIn(-1f, 1f)
+        targetTiltY = y.coerceIn(-1f, 1f)
+    }
+
+    fun hasParallax(): Boolean = pkg?.documents?.any { it.parallaxRules.isNotEmpty() } == true
+
+    fun release() {
+        lastBitmapByLayer.clear()
+        layerStaticFile.clear()
+        layerSequenceFiles.clear()
+        parallaxByLayerName.clear()
+        stateControlledKeys.clear()
+        springs.clear()
+    }
+
+    private fun initLayerData(
+        doc: CaDocument,
+        layer: CaLayer,
+        allStatic: MutableList<File>,
+        allSeq: MutableList<File>
+    ) {
         val map = springs.getOrPut(layer.id) { mutableMapOf() }
         map["position.x"] = SpringVal(layer.posX, layer.posX)
         map["position.y"] = SpringVal(layer.posY, layer.posY)
@@ -78,8 +153,21 @@ class CamlRenderer {
         map["cornerRadius"] = SpringVal(layer.cornerRadius, layer.cornerRadius)
         map["zPosition"] = SpringVal(layer.zPosition, layer.zPosition)
         map["hidden"] = SpringVal(if (layer.hidden) 1f else 0f, if (layer.hidden) 1f else 0f)
+
+        layer.contentSrc?.let { src ->
+            val f = File(doc.caDir, src)
+            layerStaticFile[layer.id] = f
+            allStatic.add(f)
+        }
+        val seqAnim = layer.animations.firstOrNull { it.keyPath == "contents" && it.imageFrames.isNotEmpty() }
+        if (seqAnim != null) {
+            val files = seqAnim.imageFrames.map { File(doc.caDir, it) }
+            layerSequenceFiles[layer.id] = seqAnim to files
+            allSeq.addAll(files)
+        }
+
         for (sub in layer.sublayers) {
-            initSprings(sub)
+            initLayerData(doc, sub, allStatic, allSeq)
         }
     }
 
@@ -87,7 +175,12 @@ class CamlRenderer {
         val p = pkg ?: return
         for (doc in p.documents) {
             resetTargetsToBase(doc.rootLayer)
-            val stateMap = doc.states[state] ?: continue
+            val preferred = if (isDarkMode) doc.darkStates[state] else doc.lightStates[state]
+            val stateMap = preferred
+                ?: doc.states[state]
+                ?: doc.darkStates[state]
+                ?: doc.lightStates[state]
+                ?: continue
             for ((targetId, props) in stateMap) {
                 val layerSprings = springs[targetId] ?: continue
                 for ((keyPath, rawVal) in props) {
@@ -141,8 +234,20 @@ class CamlRenderer {
         lastStepMs = now
         val elapsedSec = (now - animStartMs) / 1000f
 
+        fpsFrames++
+        val fpsSpan = now - fpsWindowStartMs
+        if (fpsSpan >= 500L) {
+            currentFps = ((fpsFrames * 1000L) / fpsSpan).toInt()
+            fpsFrames = 0
+            fpsWindowStartMs = now
+        }
+
         canvas.drawColor(0xFF0E0E10.toInt())
         val currentPkg = pkg ?: return
+
+        val k = (dt * 10f).coerceAtMost(1f)
+        smoothTiltX += (targetTiltX - smoothTiltX) * k
+        smoothTiltY += (targetTiltY - smoothTiltY) * k
 
         stepSprings(dt)
 
@@ -156,7 +261,6 @@ class CamlRenderer {
             canvas.scale(scale, scale)
             drawLayer(
                 canvas = canvas,
-                doc = doc,
                 layer = doc.rootLayer,
                 parentHeight = doc.docHeight,
                 parentFlipped = doc.rootLayer.geometryFlipped,
@@ -186,7 +290,6 @@ class CamlRenderer {
 
     private fun drawLayer(
         canvas: Canvas,
-        doc: CaDocument,
         layer: CaLayer,
         parentHeight: Float,
         parentFlipped: Boolean,
@@ -197,22 +300,37 @@ class CamlRenderer {
         val hiddenVal = m?.get("hidden")?.value ?: if (layer.hidden) 1f else 0f
         if (hiddenVal >= 0.5f) return
 
-        val posX = evalFloatAnim(layer, "position.x", elapsedSec) ?: (m?.get("position.x")?.value ?: layer.posX)
-        val rawPosY = evalFloatAnim(layer, "position.y", elapsedSec) ?: (m?.get("position.y")?.value ?: layer.posY)
-        val w = evalFloatAnim(layer, "bounds.size.width", elapsedSec) ?: (m?.get("bounds.size.width")?.value ?: layer.boundsW)
-        val h = evalFloatAnim(layer, "bounds.size.height", elapsedSec) ?: (m?.get("bounds.size.height")?.value ?: layer.boundsH)
-        val uniformScaleAnim = evalFloatAnim(layer, "transform.scale.xy", elapsedSec)
-        val sx = uniformScaleAnim ?: evalFloatAnim(layer, "transform.scale.x", elapsedSec) ?: (m?.get("transform.scale.x")?.value ?: layer.scaleX)
-        val sy = uniformScaleAnim ?: evalFloatAnim(layer, "transform.scale.y", elapsedSec) ?: (m?.get("transform.scale.y")?.value ?: layer.scaleY)
-        val rotX = evalFloatAnim(layer, "transform.rotation.x", elapsedSec)?.let { Math.toDegrees(it.toDouble()).toFloat() }
-            ?: (m?.get("transform.rotation.x")?.value ?: layer.rotationXDeg)
-        val rotY = evalFloatAnim(layer, "transform.rotation.y", elapsedSec)?.let { Math.toDegrees(it.toDouble()).toFloat() }
-            ?: (m?.get("transform.rotation.y")?.value ?: layer.rotationYDeg)
-        val rotZ = evalFloatAnim(layer, "transform.rotation.z", elapsedSec)?.let { Math.toDegrees(it.toDouble()).toFloat() }
-            ?: (m?.get("transform.rotation.z")?.value ?: layer.rotationZDeg)
-        val cornerR = evalFloatAnim(layer, "cornerRadius", elapsedSec) ?: (m?.get("cornerRadius")?.value ?: layer.cornerRadius)
-        val localOpacity = (evalFloatAnim(layer, "opacity", elapsedSec) ?: (m?.get("opacity")?.value ?: layer.opacity)).coerceIn(0f, 1f)
+        var posX = composeFloatProp(layer, "position.x", elapsedSec, m?.get("position.x")?.value ?: layer.posX)
+        var rawPosY = composeFloatProp(layer, "position.y", elapsedSec, m?.get("position.y")?.value ?: layer.posY)
+        val w = composeFloatProp(layer, "bounds.size.width", elapsedSec, m?.get("bounds.size.width")?.value ?: layer.boundsW)
+        val h = composeFloatProp(layer, "bounds.size.height", elapsedSec, m?.get("bounds.size.height")?.value ?: layer.boundsH)
+        var sx = composeScaleProp(layer, "transform.scale.x", elapsedSec, m?.get("transform.scale.x")?.value ?: layer.scaleX)
+        var sy = composeScaleProp(layer, "transform.scale.y", elapsedSec, m?.get("transform.scale.y")?.value ?: layer.scaleY)
+        var rotX = composeRotDegProp(layer, "transform.rotation.x", elapsedSec, m?.get("transform.rotation.x")?.value ?: layer.rotationXDeg)
+        var rotY = composeRotDegProp(layer, "transform.rotation.y", elapsedSec, m?.get("transform.rotation.y")?.value ?: layer.rotationYDeg)
+        var rotZ = composeRotDegProp(layer, "transform.rotation.z", elapsedSec, m?.get("transform.rotation.z")?.value ?: layer.rotationZDeg)
+        val cornerR = composeFloatProp(layer, "cornerRadius", elapsedSec, m?.get("cornerRadius")?.value ?: layer.cornerRadius)
+        val localOpacity = composeFloatProp(layer, "opacity", elapsedSec, m?.get("opacity")?.value ?: layer.opacity).coerceIn(0f, 1f)
         val totalOpacity = (localOpacity * inheritedAlpha).coerceIn(0f, 1f)
+
+        parallaxByLayerName[layer.name]?.forEach { rule ->
+            val axisVal = if (rule.axis.equals("y", ignoreCase = true)) smoothTiltY else smoothTiltX
+            val u = ((axisVal + 1f) * 0.5f).coerceIn(0f, 1f)
+            val mapped = rule.mapMinTo + (rule.mapMaxTo - rule.mapMinTo) * u
+            when (rule.keyPath) {
+                "transform.translation.x", "position.x" -> posX += mapped
+                "transform.translation.y", "position.y" -> rawPosY += mapped
+                "transform.rotation.x" -> rotX += Math.toDegrees(mapped.toDouble()).toFloat()
+                "transform.rotation.y" -> rotY += Math.toDegrees(mapped.toDouble()).toFloat()
+                "transform.rotation.z" -> rotZ += Math.toDegrees(mapped.toDouble()).toFloat()
+                "transform.scale.x" -> sx *= mapped
+                "transform.scale.y" -> sy *= mapped
+                "transform.scale.xy" -> {
+                    sx *= mapped
+                    sy *= mapped
+                }
+            }
+        }
 
         if (totalOpacity <= 0.005f) return
 
@@ -237,7 +355,8 @@ class CamlRenderer {
                 camera.restore()
                 canvas.concat(matrix3d)
             }
-            if (cRotZ != 0f) canvas.rotate(cRotZ)
+            val canvasRotZ = if (parentFlipped) cRotZ else -cRotZ
+            if (canvasRotZ != 0f) canvas.rotate(canvasRotZ)
             if (sx != 1f || sy != 1f) canvas.scale(sx, sy)
             canvas.translate(-layer.anchorX * w, anchorTopOffset)
 
@@ -261,16 +380,14 @@ class CamlRenderer {
                 drawGradient(canvas, layer, w, h, cornerR, copyAlpha)
             }
 
-            val activeSrc = resolveImageSrc(doc, layer, elapsedSec)
-            if (activeSrc != null && w > 0f && h > 0f) {
-                val imgFile = File(doc.caDir, activeSrc)
-                val bmp = frameCache.getOrDecode(imgFile)
+            if (w > 0f && h > 0f) {
+                val bmp = resolveBitmapNonBlocking(layer.id, elapsedSec)
                 if (bmp != null) {
                     bitmapPaint.alpha = (copyAlpha * 255f).toInt()
-                    bitmapPaint.xfermode = resolveBlendMode(layer.blendMode)
+                    bitmapPaint.blendMode = resolveBlendMode(layer.blendMode)
                     rectScratch.set(0f, 0f, w, h)
                     canvas.drawBitmap(bmp, null, rectScratch, bitmapPaint)
-                    bitmapPaint.xfermode = null
+                    bitmapPaint.blendMode = null
                 }
             }
 
@@ -305,11 +422,14 @@ class CamlRenderer {
             }
 
             if (layer.sublayers.isNotEmpty()) {
-                val sortedSubs = layer.sublayers.sortedBy { springs[it.id]?.get("zPosition")?.value ?: it.zPosition }
+                val sortedSubs = if (layer.sublayers.size == 1) {
+                    layer.sublayers
+                } else {
+                    layer.sublayers.sortedBy { springs[it.id]?.get("zPosition")?.value ?: it.zPosition }
+                }
                 for (sub in sortedSubs) {
                     drawLayer(
                         canvas = canvas,
-                        doc = doc,
                         layer = sub,
                         parentHeight = h,
                         parentFlipped = layer.geometryFlipped,
@@ -321,6 +441,32 @@ class CamlRenderer {
 
             canvas.restore()
         }
+    }
+
+    private fun resolveBitmapNonBlocking(layerId: String, elapsedSec: Float): Bitmap? {
+        val seq = layerSequenceFiles[layerId]
+        if (seq != null) {
+            val (anim, files) = seq
+            val phase = computePhase(anim, elapsedSec)
+            val idx = (phase * files.size).toInt().coerceIn(0, files.size - 1)
+            val bmp = SharedFrameCache.getNonBlocking(files[idx], isSequence = true)
+            if (bmp != null) {
+                lastBitmapByLayer[layerId] = bmp
+                return bmp
+            }
+            // Streaming fallback: prefetch next 8 frames without blocking UI thread
+            val upcoming = (1..8).map { files[(idx + it) % files.size] }
+            SharedFrameCache.prefetch(upcoming)
+            return lastBitmapByLayer[layerId]
+        }
+
+        val staticFile = layerStaticFile[layerId] ?: return null
+        val bmp = SharedFrameCache.getNonBlocking(staticFile, isSequence = false)
+        if (bmp != null) {
+            lastBitmapByLayer[layerId] = bmp
+            return bmp
+        }
+        return lastBitmapByLayer[layerId]
     }
 
     private fun drawGradient(canvas: Canvas, layer: CaLayer, w: Float, h: Float, cornerR: Float, alpha: Float) {
@@ -356,15 +502,56 @@ class CamlRenderer {
         fillPaint.shader = null
     }
 
-    private fun resolveBlendMode(blend: String?): PorterDuffXfermode? = when (blend?.lowercase()) {
-        "multiplyblendmode" -> PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-        "screenblendmode" -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-        "plusl", "plusd" -> PorterDuffXfermode(PorterDuff.Mode.ADD)
+    private fun resolveBlendMode(blend: String?): BlendMode? = when (blend?.lowercase()) {
+        "multiplyblendmode" -> BlendMode.MULTIPLY
+        "screenblendmode" -> BlendMode.SCREEN
+        "plusl", "plusd" -> BlendMode.PLUS
+        "overlayblendmode" -> BlendMode.OVERLAY
+        "softlightblendmode" -> BlendMode.SOFT_LIGHT
+        "hardlightblendmode" -> BlendMode.HARD_LIGHT
+        "darkenblendmode" -> BlendMode.DARKEN
+        "lightenblendmode" -> BlendMode.LIGHTEN
+        "colordodgeblendmode" -> BlendMode.COLOR_DODGE
+        "colorburnblendmode" -> BlendMode.COLOR_BURN
+        "differenceblendmode" -> BlendMode.DIFFERENCE
+        "exclusionblendmode" -> BlendMode.EXCLUSION
         else -> null
     }
 
-    private fun evalFloatAnim(layer: CaLayer, keyPath: String, elapsedSec: Float): Float? {
-        val anim = layer.animations.firstOrNull { it.keyPath == keyPath && it.floatValues.size >= 2 } ?: return null
+    private fun composeFloatProp(layer: CaLayer, keyPath: String, elapsedSec: Float, baseSpringVal: Float): Float {
+        val anim = layer.animations.firstOrNull { it.keyPath == keyPath && it.floatValues.size >= 2 } ?: return baseSpringVal
+        val animVal = evalAnimValue(anim, elapsedSec)
+        return if ("${layer.id}:$keyPath" in stateControlledKeys) {
+            baseSpringVal + (animVal - anim.floatValues.first())
+        } else {
+            animVal
+        }
+    }
+
+    private fun composeScaleProp(layer: CaLayer, keyPath: String, elapsedSec: Float, baseSpringVal: Float): Float {
+        val anim = layer.animations.firstOrNull {
+            (it.keyPath == keyPath || it.keyPath == "transform.scale.xy") && it.floatValues.size >= 2
+        } ?: return baseSpringVal
+        val animVal = evalAnimValue(anim, elapsedSec)
+        return if ("${layer.id}:${anim.keyPath}" in stateControlledKeys || "${layer.id}:$keyPath" in stateControlledKeys) {
+            baseSpringVal + (animVal - anim.floatValues.first())
+        } else {
+            animVal
+        }
+    }
+
+    private fun composeRotDegProp(layer: CaLayer, keyPath: String, elapsedSec: Float, baseSpringDeg: Float): Float {
+        val anim = layer.animations.firstOrNull { it.keyPath == keyPath && it.floatValues.size >= 2 } ?: return baseSpringDeg
+        val animDeg = Math.toDegrees(evalAnimValue(anim, elapsedSec).toDouble()).toFloat()
+        return if ("${layer.id}:$keyPath" in stateControlledKeys) {
+            val baseAnimDeg = Math.toDegrees(anim.floatValues.first().toDouble()).toFloat()
+            baseSpringDeg + (animDeg - baseAnimDeg)
+        } else {
+            animDeg
+        }
+    }
+
+    private fun evalAnimValue(anim: CaKeyframeAnim, elapsedSec: Float): Float {
         val phase = computePhase(anim, elapsedSec)
         val vals = anim.floatValues
         val times = if (anim.keyTimes.size == vals.size) anim.keyTimes else null
@@ -382,19 +569,6 @@ class CamlRenderer {
         val idx = scaled.toInt().coerceIn(0, vals.size - 2)
         val u = scaled - idx
         return vals[idx] + (vals[idx + 1] - vals[idx]) * u
-    }
-
-    private fun resolveImageSrc(doc: CaDocument, layer: CaLayer, elapsedSec: Float): String? {
-        val anim = layer.animations.firstOrNull { it.keyPath == "contents" && it.imageFrames.isNotEmpty() }
-        if (anim != null) {
-            val frames = anim.imageFrames
-            val phase = computePhase(anim, elapsedSec)
-            val idx = (phase * frames.size).toInt().coerceIn(0, frames.size - 1)
-            val upcoming = (1..4).map { File(doc.caDir, frames[(idx + it) % frames.size]) }
-            frameCache.prefetch(upcoming)
-            return frames[idx]
-        }
-        return layer.contentSrc
     }
 
     private fun computePhase(anim: CaKeyframeAnim, elapsedSec: Float): Float {

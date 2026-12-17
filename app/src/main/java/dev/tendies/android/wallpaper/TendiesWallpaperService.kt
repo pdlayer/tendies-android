@@ -2,9 +2,11 @@ package dev.tendies.android.wallpaper
 
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -17,15 +19,33 @@ import android.view.Choreographer
 import android.view.SurfaceHolder
 import dev.tendies.android.caml.CamlRenderer
 import dev.tendies.android.caml.PosterState
+import dev.tendies.android.caml.SharedFrameCache
 import dev.tendies.android.caml.TendiesRepository
+import dev.tendies.android.caml.TiltSensorController
 
 class TendiesWallpaperService : WallpaperService() {
 
-    override fun onCreateEngine(): Engine = TendiesEngine()
+    private val activeEngines = mutableSetOf<TendiesEngine>()
+
+    override fun onCreateEngine(): Engine = TendiesEngine().also { activeEngines.add(it) }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val dark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        activeEngines.forEach { it.onDarkModeChanged(dark) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            SharedFrameCache.trimHalf()
+        }
+    }
 
     inner class TendiesEngine : Engine() {
         private val repo = TendiesRepository(applicationContext)
         private val renderer = CamlRenderer()
+        private val tiltController = TiltSensorController(applicationContext) { tx, ty -> renderer.setTilt(tx, ty) }
         private val choreographer = Choreographer.getInstance()
         private val keyguardManager by lazy {
             getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -116,10 +136,13 @@ class TendiesWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) {
+                syncDarkMode()
                 syncStateFromSystem(animate = true)
+                syncTiltSensor()
                 choreographer.removeFrameCallback(frameCallback)
                 choreographer.postFrameCallback(frameCallback)
             } else {
+                syncTiltSensor()
                 choreographer.removeFrameCallback(frameCallback)
             }
         }
@@ -130,11 +153,30 @@ class TendiesWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            activeEngines.remove(this)
+            tiltController.stop()
             choreographer.removeFrameCallback(frameCallback)
             runCatching { unregisterReceiver(systemReceiver) }
             runCatching { unregisterReceiver(reloadReceiver) }
             renderer.release()
             super.onDestroy()
+        }
+
+        fun onDarkModeChanged(dark: Boolean) {
+            renderer.setDarkMode(dark)
+        }
+
+        private fun syncDarkMode() {
+            val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            renderer.setDarkMode(dark)
+        }
+
+        private fun syncTiltSensor() {
+            if (visible && renderer.hasParallax()) {
+                tiltController.start()
+            } else {
+                tiltController.stop()
+            }
         }
 
         private fun syncStateFromSystem(animate: Boolean) {
@@ -154,7 +196,9 @@ class TendiesWallpaperService : WallpaperService() {
             val pkg = repo.getActivePackage()
             hasPackage = pkg != null
             renderer.setPackage(pkg)
+            syncDarkMode()
             syncStateFromSystem(animate = false)
+            syncTiltSensor()
             if (visible) drawFrame()
         }
 

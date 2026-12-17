@@ -104,6 +104,14 @@ data class CaSpringSpec(
     val mass: Float = 1.4f
 )
 
+data class CaParallaxRule(
+    val layerName: String,
+    val keyPath: String,
+    val axis: String,
+    val mapMinTo: Float,
+    val mapMaxTo: Float
+)
+
 data class CaDocument(
     val role: String,
     val caDir: File,
@@ -111,7 +119,10 @@ data class CaDocument(
     val docWidth: Float,
     val docHeight: Float,
     val states: Map<PosterState, Map<String, Map<String, Float>>>,
-    val transitions: Map<String, CaSpringSpec>
+    val transitions: Map<String, CaSpringSpec>,
+    val lightStates: Map<PosterState, Map<String, Map<String, Float>>> = emptyMap(),
+    val darkStates: Map<PosterState, Map<String, Map<String, Float>>> = emptyMap(),
+    val parallaxRules: List<CaParallaxRule> = emptyList()
 )
 
 data class TendiesPackage(
