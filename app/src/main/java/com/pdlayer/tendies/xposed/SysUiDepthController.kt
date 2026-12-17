@@ -61,6 +61,8 @@ object SysUiDepthController {
         ensureReceiver(ctx)
 
         var overlay = overlayRef?.get()
+        val clockIdx = findClockViewIndex(panelView)
+        val desiredIdx = if (clockIdx >= 0) (clockIdx + 1).coerceAtMost(panelView.childCount) else 1.coerceAtMost(panelView.childCount)
         if (overlay == null || overlay.parent !== panelView) {
             (overlay?.parent as? ViewGroup)?.removeView(overlay)
             overlay = TendiesDepthOverlayView(panelView.context).apply {
@@ -73,12 +75,15 @@ object SysUiDepthController {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 visibility = View.GONE
             }
-            val clockIdx = findClockViewIndex(panelView)
-            val insertIdx = if (clockIdx >= 0) (clockIdx + 1).coerceAtMost(panelView.childCount) else 1.coerceAtMost(panelView.childCount)
-            panelView.addView(overlay, insertIdx)
+            panelView.addView(overlay, desiredIdx)
             overlayRef = WeakReference(overlay)
-            XposedBridge.log("TendiesXposed: Attached depth overlay at idx=$insertIdx (clockIdx=$clockIdx)")
+            XposedBridge.log("TendiesXposed: Attached depth overlay at idx=$desiredIdx (clockIdx=$clockIdx)")
             syncFromProvider(ctx)
+        } else if (clockIdx >= 0 && panelView.indexOfChild(overlay) <= clockIdx) {
+            panelView.removeView(overlay)
+            val newIdx = (clockIdx + 1).coerceAtMost(panelView.childCount)
+            panelView.addView(overlay, newIdx)
+            XposedBridge.log("TendiesXposed: Repositioned depth overlay above clock at idx=$newIdx")
         }
         updateOverlayState()
     }

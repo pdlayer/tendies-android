@@ -14,7 +14,11 @@ class TendiesXposedEntry : IXposedHookLoadPackage {
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         when (lpparam.packageName) {
             "com.pdlayer.tendies" -> hookSelf(lpparam.classLoader)
-            "com.android.systemui" -> hookSystemUi(lpparam.classLoader)
+            "com.android.systemui" -> {
+                if (lpparam.processName == "com.android.systemui") {
+                    hookSystemUi(lpparam.classLoader)
+                }
+            }
         }
     }
 
@@ -38,8 +42,9 @@ class TendiesXposedEntry : IXposedHookLoadPackage {
                     view.post { SysUiDepthController.attachToPanel(view) }
                 }
             }
+            XposedBridge.hookAllConstructors(panelCls, attachHook)
             XposedBridge.hookAllMethods(panelCls, "onFinishInflate", attachHook)
-            XposedBridge.hookAllMethods(panelCls, "onAttachedToWindow", attachHook)
+            XposedBridge.hookAllMethods(panelCls, "onLayout", attachHook)
             XposedBridge.log("TendiesXposed: Hooked NotificationPanelView")
         }.onFailure {
             XposedBridge.log("TendiesXposed: NotificationPanelView hook failed: ${it.message}")
