@@ -64,6 +64,8 @@ object SysUiDepthController {
     @Volatile private var lastShadeExpanded = false
     @Volatile private var lastShadeTracking = false
     @Volatile private var lastShadeBroadcastMs = 0L
+    @Volatile private var lastUnlockMs = 0L
+    private var shadeSessionActive = false
 
     fun attachToPanel(panelView: ViewGroup) {
         val ctx = panelView.context.applicationContext ?: panelView.context
@@ -138,8 +140,15 @@ object SysUiDepthController {
 
     fun onStatusBarState(ctx: Context?, state: Int) {
         if (ctx != null && appContext == null) appContext = ctx.applicationContext ?: ctx
+        if (currentSysUiState != 0 && state == 0) {
+            lastUnlockMs = SystemClock.uptimeMillis()
+            shadeSessionActive = false
+        }
         currentSysUiState = state
-        if (state != 0) lastShadeFraction = 0f
+        if (state != 0) {
+            shadeSessionActive = false
+            lastShadeFraction = 0f
+        }
         if (state == 1 && !hasDepthContent && depthEnabled) {
             appContext?.let { syncFromProvider(it) }
         }
@@ -151,8 +160,24 @@ object SysUiDepthController {
         val ctx = appContext ?: return
         val barState = liveBarState()
         if (barState != 0 || currentDozing) {
+            shadeSessionActive = false
             runOnMain { hideCoverSheet() }
             return
+        }
+
+        val now = SystemClock.uptimeMillis()
+        if (!shadeSessionActive) {
+            if (fraction <= 0.002f) {
+                runOnMain { hideCoverSheet() }
+                return
+            }
+            if (!tracking && now - lastUnlockMs < 700L) {
+                runOnMain { hideCoverSheet() }
+                return
+            }
+            shadeSessionActive = true
+        } else if (fraction <= 0.002f) {
+            shadeSessionActive = false
         }
 
         // In-process Cover Sheet runs unthrottled at 120Hz, synchronized 1:1 with Samsung's shade fraction
@@ -171,7 +196,6 @@ object SysUiDepthController {
             }
         }
 
-        val now = SystemClock.uptimeMillis()
         val stateChanged = expanded != lastShadeExpanded || tracking != lastShadeTracking
         val isEndpoint = fraction <= 0.01f || fraction >= 0.99f
         if (!stateChanged && !isEndpoint && kotlin.math.abs(fraction - lastShadeFraction) < 0.005f) return
@@ -263,7 +287,6 @@ object SysUiDepthController {
                 depthEnabled = bundle.getBoolean("depthEnabled", true)
                 aodSyncEnabled = bundle.getBoolean("aodSyncEnabled", true)
                 coverSheetEnabled = bundle.getBoolean("coverSheetEnabled", true)
-                val animSpeed = bundle.getFloat("animSpeed", 0.85f)
                 val filesJson = bundle.getString("filesJson") ?: "[]"
 
                 if (activeId.isEmpty() || (!depthEnabled && !coverSheetEnabled)) {
@@ -329,14 +352,8 @@ object SysUiDepthController {
                 XposedBridge.log("TendiesXposed: Synced activeId=$activeId docs=${docs.size} files=${arr.length()} depth=$depthEnabled cover=$coverSheetEnabled")
 
                 mainHandler.post {
-                    overlayRef?.get()?.apply {
-                        setAnimSpeed(animSpeed)
-                        setPackage(pkg)
-                    }
-                    coverSheetRef?.get()?.apply {
-                        setAnimSpeed(animSpeed)
-                        setPackage(pkg)
-                    }
+                    overlayRef?.get()?.setPackage(pkg)
+                    coverSheetRef?.get()?.setPackage(pkg)
                     updateOverlayState()
                 }
             }.onFailure {
@@ -415,10 +432,6 @@ private class TendiesLayerView(
     init {
         setWillNotDraw(false)
         syncDarkMode()
-    }
-
-    fun setAnimSpeed(speed: Float) {
-        renderer.setAnimSpeed(speed)
     }
 
     fun setPackage(pkg: TendiesPackage?) {

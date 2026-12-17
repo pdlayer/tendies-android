@@ -68,7 +68,6 @@ class TendiesBridgeProvider : ContentProvider() {
             putBoolean("depthEnabled", repo.isDepthEnabled())
             putBoolean("aodSyncEnabled", repo.isAodSyncEnabled())
             putBoolean("coverSheetEnabled", repo.isCoverSheetEnabled())
-            putFloat("animSpeed", repo.getAnimSpeed())
             putString("filesJson", filesArray.toString())
         }
     }

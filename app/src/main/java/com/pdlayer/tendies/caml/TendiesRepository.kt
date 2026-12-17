@@ -23,7 +23,6 @@ class TendiesRepository(private val context: Context) {
         private const val KEY_DEPTH_ENABLED = "depth_enabled"
         private const val KEY_AOD_SYNC_ENABLED = "aod_sync_enabled"
         private const val KEY_COVER_SHEET_ENABLED = "cover_sheet_enabled"
-        private const val KEY_ANIM_SPEED = "anim_speed"
     }
 
     private val rootStore = File(context.filesDir, "tendies").apply { mkdirs() }
@@ -51,13 +50,6 @@ class TendiesRepository(private val context: Context) {
 
     fun setCoverSheetEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_COVER_SHEET_ENABLED, enabled).apply()
-        notifyChanged()
-    }
-
-    fun getAnimSpeed(): Float = prefs.getFloat(KEY_ANIM_SPEED, 0.85f).coerceIn(0.25f, 1.50f)
-
-    fun setAnimSpeed(speed: Float) {
-        prefs.edit().putFloat(KEY_ANIM_SPEED, speed.coerceIn(0.25f, 1.50f)).apply()
         notifyChanged()
     }
 

@@ -126,8 +126,8 @@ data class CaLayer(
 )
 
 data class CaSpringSpec(
-    val stiffness: Float = 75f,
-    val damping: Float = 21f,
+    val stiffness: Float = 60f,
+    val damping: Float = 19f,
     val mass: Float = 1.8f
 )
 

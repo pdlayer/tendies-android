@@ -54,10 +54,6 @@ class TendiesPreviewView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun setAnimSpeed(speed: Float) {
-        renderer.setAnimSpeed(speed)
-    }
-
     fun getFps(): Int = renderer.getFps()
 
     override fun onAttachedToWindow() {

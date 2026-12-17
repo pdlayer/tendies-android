@@ -39,7 +39,6 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
     private var pkg: TendiesPackage? = null
     private var currentState: PosterState = PosterState.LOCKED
     private var isDarkMode: Boolean = false
-    private var animSpeed: Float = 0.85f
     private var animStartMs: Long = SystemClock.uptimeMillis()
     private var lastStepMs: Long = SystemClock.uptimeMillis()
 
@@ -143,10 +142,6 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
     fun setState(state: PosterState, animate: Boolean) {
         currentState = state
         applyStateTargets(state, animate)
-    }
-
-    fun setAnimSpeed(speed: Float) {
-        animSpeed = speed.coerceIn(0.2f, 2.0f)
     }
 
     fun resetStepClock() {
@@ -299,7 +294,7 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
     private fun applyStateTargets(state: PosterState, animate: Boolean) {
         val p = pkg ?: return
         for (doc in p.documents) {
-            resetTargetsToBase(doc.rootLayer)
+            resetTargetsToBase(doc.rootLayer, animate)
             val preferred = if (isDarkMode) doc.darkStates[state] else doc.lightStates[state]
             val stateMap = preferred
                 ?: doc.states[state]
@@ -325,23 +320,23 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
         }
     }
 
-    private fun resetTargetsToBase(layer: CaLayer) {
+    private fun resetTargetsToBase(layer: CaLayer, animate: Boolean) {
         springs[layer.id]?.let { m ->
-            m["position.x"]?.target = layer.posX
-            m["position.y"]?.target = layer.posY
-            m["bounds.size.width"]?.target = layer.boundsW
-            m["bounds.size.height"]?.target = layer.boundsH
-            m["transform.scale.x"]?.target = layer.scaleX
-            m["transform.scale.y"]?.target = layer.scaleY
-            m["transform.rotation.x"]?.target = layer.rotationXDeg
-            m["transform.rotation.y"]?.target = layer.rotationYDeg
-            m["transform.rotation.z"]?.target = layer.rotationZDeg
-            m["opacity"]?.target = layer.opacity
-            m["cornerRadius"]?.target = layer.cornerRadius
-            m["zPosition"]?.target = layer.zPosition
-            m["hidden"]?.target = if (layer.hidden) 1f else 0f
+            setTarget(m["position.x"], layer.posX, animate)
+            setTarget(m["position.y"], layer.posY, animate)
+            setTarget(m["bounds.size.width"], layer.boundsW, animate)
+            setTarget(m["bounds.size.height"], layer.boundsH, animate)
+            setTarget(m["transform.scale.x"], layer.scaleX, animate)
+            setTarget(m["transform.scale.y"], layer.scaleY, animate)
+            setTarget(m["transform.rotation.x"], layer.rotationXDeg, animate)
+            setTarget(m["transform.rotation.y"], layer.rotationYDeg, animate)
+            setTarget(m["transform.rotation.z"], layer.rotationZDeg, animate)
+            setTarget(m["opacity"], layer.opacity, animate)
+            setTarget(m["cornerRadius"], layer.cornerRadius, animate)
+            setTarget(m["zPosition"], layer.zPosition, animate)
+            setTarget(m["hidden"], if (layer.hidden) 1f else 0f, animate)
         }
-        for (sub in layer.sublayers) resetTargetsToBase(sub)
+        for (sub in layer.sublayers) resetTargetsToBase(sub, animate)
     }
 
     private fun setTarget(sv: SpringVal?, target: Float, animate: Boolean) {
@@ -376,7 +371,7 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
         smoothTiltX += (targetTiltX - smoothTiltX) * k
         smoothTiltY += (targetTiltY - smoothTiltY) * k
 
-        stepSprings(dt * animSpeed)
+        stepSprings(dt)
         stepEmitters(dt)
 
         for (doc in currentPkg.documents) {
