@@ -84,5 +84,20 @@ class TendiesXposedEntry : IXposedHookLoadPackage {
         }.onFailure {
             XposedBridge.log("TendiesXposed: StatusBarStateControllerImpl hook failed: ${it.message}")
         }
+
+        runCatching {
+            val esmCls = XposedHelpers.findClass("com.android.systemui.shade.ShadeExpansionStateManager", cl)
+            XposedBridge.hookAllMethods(esmCls, "onPanelExpansionChanged", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val fraction = param.args.getOrNull(0) as? Float ?: return
+                    val expanded = param.args.getOrNull(1) as? Boolean ?: (fraction > 0.5f)
+                    val tracking = param.args.getOrNull(2) as? Boolean ?: false
+                    SysUiDepthController.onShadeExpansion(fraction, expanded, tracking)
+                }
+            })
+            XposedBridge.log("TendiesXposed: Hooked ShadeExpansionStateManager")
+        }.onFailure {
+            XposedBridge.log("TendiesXposed: ShadeExpansionStateManager hook failed: ${it.message}")
+        }
     }
 }

@@ -17,6 +17,7 @@ class TendiesRepository(private val context: Context) {
         const val ACTION_RELOAD = "com.pdlayer.tendies.ACTION_RELOAD"
         const val ACTION_CONFIG_CHANGED = "com.pdlayer.tendies.ACTION_CONFIG_CHANGED"
         const val ACTION_SYSUI_STATE = "com.pdlayer.tendies.ACTION_SYSUI_STATE"
+        const val ACTION_SHADE_EXPANSION = "com.pdlayer.tendies.ACTION_SHADE_EXPANSION"
         private const val PREFS_NAME = "tendies_prefs"
         private const val KEY_ACTIVE_ID = "active_tendie_id"
         private const val KEY_DEPTH_ENABLED = "depth_enabled"

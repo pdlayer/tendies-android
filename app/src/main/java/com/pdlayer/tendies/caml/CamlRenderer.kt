@@ -142,6 +142,73 @@ class CamlRenderer(private val depthOnlyMode: Boolean = false) {
         applyStateTargets(state, animate)
     }
 
+    fun setInteractiveBlend(from: PosterState, to: PosterState, progress: Float) {
+        val p = pkg ?: return
+        val t = progress.coerceIn(0f, 1f)
+        currentState = if (t >= 0.5f) to else from
+        for (doc in p.documents) {
+            val fromVals = collectTargetValues(doc, from)
+            val toVals = collectTargetValues(doc, to)
+            for ((layerId, fromMap) in fromVals) {
+                val layerSprings = springs[layerId] ?: continue
+                val toMap = toVals[layerId] ?: continue
+                for ((key, fromV) in fromMap) {
+                    val toV = toMap[key] ?: fromV
+                    val sv = layerSprings[key] ?: continue
+                    sv.target = fromV + (toV - fromV) * t
+                }
+            }
+        }
+    }
+
+    private fun resolveStateMap(doc: CaDocument, state: PosterState): Map<String, Map<String, Float>>? {
+        val preferred = if (isDarkMode) doc.darkStates[state] else doc.lightStates[state]
+        return preferred
+            ?: doc.states[state]
+            ?: doc.darkStates[state]
+            ?: doc.lightStates[state]
+    }
+
+    private fun collectTargetValues(doc: CaDocument, state: PosterState): Map<String, MutableMap<String, Float>> {
+        val out = mutableMapOf<String, MutableMap<String, Float>>()
+        fun fillBase(layer: CaLayer) {
+            out[layer.id] = mutableMapOf(
+                "position.x" to layer.posX,
+                "position.y" to layer.posY,
+                "bounds.size.width" to layer.boundsW,
+                "bounds.size.height" to layer.boundsH,
+                "transform.scale.x" to layer.scaleX,
+                "transform.scale.y" to layer.scaleY,
+                "transform.rotation.x" to layer.rotationXDeg,
+                "transform.rotation.y" to layer.rotationYDeg,
+                "transform.rotation.z" to layer.rotationZDeg,
+                "opacity" to layer.opacity,
+                "cornerRadius" to layer.cornerRadius,
+                "zPosition" to layer.zPosition,
+                "hidden" to if (layer.hidden) 1f else 0f
+            )
+            for (sub in layer.sublayers) fillBase(sub)
+        }
+        fillBase(doc.rootLayer)
+        val stateMap = resolveStateMap(doc, state) ?: return out
+        for ((targetId, props) in stateMap) {
+            val m = out[targetId] ?: continue
+            for ((keyPath, rawVal) in props) {
+                when (keyPath) {
+                    "transform.scale.xy" -> {
+                        m["transform.scale.x"] = rawVal
+                        m["transform.scale.y"] = rawVal
+                    }
+                    "transform.rotation.x", "transform.rotation.y", "transform.rotation.z" -> {
+                        m[keyPath] = Math.toDegrees(rawVal.toDouble()).toFloat()
+                    }
+                    else -> m[keyPath] = rawVal
+                }
+            }
+        }
+        return out
+    }
+
     fun setDarkMode(dark: Boolean) {
         if (isDarkMode != dark) {
             isDarkMode = dark

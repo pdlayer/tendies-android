@@ -53,6 +53,10 @@ object SysUiDepthController {
     @Volatile private var currentDozing = false
     @Volatile private var currentDozeAmount = 0f
     @Volatile private var lastBroadcastMs = 0L
+    @Volatile private var lastShadeFraction = 0f
+    @Volatile private var lastShadeExpanded = false
+    @Volatile private var lastShadeTracking = false
+    @Volatile private var lastShadeBroadcastMs = 0L
 
     fun attachToPanel(panelView: ViewGroup) {
         val ctx = panelView.context.applicationContext ?: panelView.context
@@ -93,8 +97,32 @@ object SysUiDepthController {
     fun onStatusBarState(ctx: Context?, state: Int) {
         if (ctx != null && appContext == null) appContext = ctx.applicationContext ?: ctx
         currentSysUiState = state
+        if (state != 0) lastShadeFraction = 0f
         mainHandler.post { updateOverlayState() }
         broadcastSysUiState(force = true)
+    }
+
+    fun onShadeExpansion(fraction: Float, expanded: Boolean, tracking: Boolean) {
+        val ctx = appContext ?: return
+        if (!aodSyncEnabled || currentSysUiState != 0 || currentDozing) return
+        val now = SystemClock.uptimeMillis()
+        val stateChanged = expanded != lastShadeExpanded || tracking != lastShadeTracking
+        val isEndpoint = fraction <= 0.01f || fraction >= 0.99f
+        if (!stateChanged && !isEndpoint && kotlin.math.abs(fraction - lastShadeFraction) < 0.005f) return
+        if (!stateChanged && !isEndpoint && now - lastShadeBroadcastMs < 16L) return
+
+        lastShadeFraction = fraction
+        lastShadeExpanded = expanded
+        lastShadeTracking = tracking
+        lastShadeBroadcastMs = now
+
+        val intent = Intent(TendiesRepository.ACTION_SHADE_EXPANSION).apply {
+            setPackage("com.pdlayer.tendies")
+            putExtra("fraction", fraction)
+            putExtra("expanded", expanded)
+            putExtra("tracking", tracking)
+        }
+        runCatching { ctx.sendBroadcast(intent) }
     }
 
     fun onDozingChanged(ctx: Context?, dozing: Boolean) {

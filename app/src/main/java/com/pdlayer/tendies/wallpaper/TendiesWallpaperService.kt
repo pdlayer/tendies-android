@@ -58,6 +58,8 @@ class TendiesWallpaperService : WallpaperService() {
         private var hasPackage = false
         private var lastPollMs = 0L
         private var lastSysUiEventMs = 0L
+        private var sysUiKeyguardState = 0
+        private var shadeActive = false
 
         private val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#B0B0B8")
@@ -99,19 +101,41 @@ class TendiesWallpaperService : WallpaperService() {
 
         private val sysUiStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != TendiesRepository.ACTION_SYSUI_STATE) return
                 if (!repo.isAodSyncEnabled()) return
-                lastSysUiEventMs = SystemClock.uptimeMillis()
-                val state = intent.getIntExtra("state", 0)
-                val dozing = intent.getBooleanExtra("dozing", false)
-                val dozeAmount = intent.getFloatExtra("dozeAmount", 0f)
-                val desired = when {
-                    dozing || dozeAmount > 0.5f -> PosterState.SLEEP
-                    state == 1 -> PosterState.LOCKED
-                    else -> PosterState.UNLOCK
-                }
-                if (renderer.getState() != desired) {
-                    renderer.setState(desired, animate = true)
+                when (intent.action) {
+                    TendiesRepository.ACTION_SYSUI_STATE -> {
+                        lastSysUiEventMs = SystemClock.uptimeMillis()
+                        val state = intent.getIntExtra("state", 0)
+                        sysUiKeyguardState = state
+                        if (state != 0) shadeActive = false
+                        val dozing = intent.getBooleanExtra("dozing", false)
+                        val dozeAmount = intent.getFloatExtra("dozeAmount", 0f)
+                        val desired = when {
+                            dozing || dozeAmount > 0.5f -> PosterState.SLEEP
+                            state == 1 -> PosterState.LOCKED
+                            else -> PosterState.UNLOCK
+                        }
+                        if (renderer.getState() != desired) {
+                            renderer.setState(desired, animate = true)
+                        }
+                    }
+                    TendiesRepository.ACTION_SHADE_EXPANSION -> {
+                        if (sysUiKeyguardState != 0) return
+                        lastSysUiEventMs = SystemClock.uptimeMillis()
+                        val fraction = intent.getFloatExtra("fraction", 0f)
+                        val expanded = intent.getBooleanExtra("expanded", false)
+                        val tracking = intent.getBooleanExtra("tracking", false)
+                        if (tracking) {
+                            shadeActive = fraction > 0.005f
+                            renderer.setInteractiveBlend(PosterState.UNLOCK, PosterState.LOCKED, fraction)
+                        } else if (expanded || fraction >= 0.35f) {
+                            shadeActive = true
+                            renderer.setState(PosterState.LOCKED, animate = true)
+                        } else {
+                            shadeActive = false
+                            renderer.setState(PosterState.UNLOCK, animate = true)
+                        }
+                    }
                 }
             }
         }
@@ -129,7 +153,10 @@ class TendiesWallpaperService : WallpaperService() {
                 addAction(TendiesRepository.ACTION_RELOAD)
                 addAction(TendiesRepository.ACTION_CONFIG_CHANGED)
             }
-            val sysUiFilter = IntentFilter(TendiesRepository.ACTION_SYSUI_STATE)
+            val sysUiFilter = IntentFilter().apply {
+                addAction(TendiesRepository.ACTION_SYSUI_STATE)
+                addAction(TendiesRepository.ACTION_SHADE_EXPANSION)
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(systemReceiver, sysFilter, Context.RECEIVER_EXPORTED)
@@ -209,7 +236,7 @@ class TendiesWallpaperService : WallpaperService() {
         }
 
         private fun syncStateFromSystem(animate: Boolean) {
-            if (repo.isAodSyncEnabled() && SystemClock.uptimeMillis() - lastSysUiEventMs < 3000L) {
+            if (shadeActive || (repo.isAodSyncEnabled() && SystemClock.uptimeMillis() - lastSysUiEventMs < 3000L)) {
                 return
             }
             val interactive = powerManager?.isInteractive ?: true
