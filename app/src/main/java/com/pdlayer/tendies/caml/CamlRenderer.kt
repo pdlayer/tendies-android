@@ -1,4 +1,4 @@
-package dev.tendies.android.caml
+package com.pdlayer.tendies.caml
 
 import android.graphics.Bitmap
 import android.graphics.BlendMode
@@ -8,13 +8,18 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.os.SystemClock
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
 
 class CamlRenderer {
 
@@ -22,6 +27,7 @@ class CamlRenderer {
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val srcRectScratch = Rect()
     private val rectScratch = RectF()
     private val camera = Camera()
     private val matrix3d = Matrix()
@@ -50,6 +56,27 @@ class CamlRenderer {
     private val parallaxByLayerName = mutableMapOf<String, MutableList<CaParallaxRule>>()
     private val stateControlledKeys = mutableSetOf<String>()
 
+    private data class Particle(
+        var x: Float,
+        var y: Float,
+        var vx: Float,
+        var vy: Float,
+        var age: Float,
+        var life: Float,
+        var scale: Float,
+        var alpha0: Float
+    )
+
+    private class EmitterCellRuntime(
+        val layer: CaLayer,
+        val spec: CaEmitterCellSpec,
+        val spriteFile: File?,
+        var spawnCarry: Float = 0f,
+        val particles: MutableList<Particle> = mutableListOf()
+    )
+
+    private val emittersByLayer = mutableMapOf<String, MutableList<EmitterCellRuntime>>()
+
     private data class SpringVal(var value: Float, var target: Float, var velocity: Float = 0f)
     private val springs = mutableMapOf<String, MutableMap<String, SpringVal>>()
     private val mergedTransitions = mutableMapOf<String, CaSpringSpec>()
@@ -63,6 +90,7 @@ class CamlRenderer {
         lastBitmapByLayer.clear()
         parallaxByLayerName.clear()
         stateControlledKeys.clear()
+        emittersByLayer.clear()
         targetTiltX = 0f
         targetTiltY = 0f
         smoothTiltX = 0f
@@ -130,6 +158,7 @@ class CamlRenderer {
         layerSequenceFiles.clear()
         parallaxByLayerName.clear()
         stateControlledKeys.clear()
+        emittersByLayer.clear()
         springs.clear()
     }
 
@@ -164,6 +193,14 @@ class CamlRenderer {
             val files = seqAnim.imageFrames.map { File(doc.caDir, it) }
             layerSequenceFiles[layer.id] = seqAnim to files
             allSeq.addAll(files)
+        }
+        if (layer.kind == LayerKind.EMITTER && layer.emitterCells.isNotEmpty()) {
+            val runtimes = emittersByLayer.getOrPut(layer.id) { mutableListOf() }
+            for (cell in layer.emitterCells) {
+                val f = cell.contentSrc?.let { File(doc.caDir, it) }
+                if (f != null) allStatic.add(f)
+                runtimes.add(EmitterCellRuntime(layer, cell, f))
+            }
         }
 
         for (sub in layer.sublayers) {
@@ -228,7 +265,7 @@ class CamlRenderer {
         }
     }
 
-    fun stepAndDraw(canvas: Canvas, viewWidth: Int, viewHeight: Int) {
+    fun stepAndDraw(canvas: Canvas, viewWidth: Int, viewHeight: Int, fitInside: Boolean = false) {
         val now = SystemClock.uptimeMillis()
         val dt = ((now - lastStepMs) / 1000f).coerceIn(0.001f, 0.05f)
         lastStepMs = now
@@ -250,15 +287,23 @@ class CamlRenderer {
         smoothTiltY += (targetTiltY - smoothTiltY) * k
 
         stepSprings(dt)
+        stepEmitters(dt)
 
         for (doc in currentPkg.documents) {
-            val scale = max(viewWidth / doc.docWidth, viewHeight / doc.docHeight)
+            val scale = if (fitInside) {
+                min(viewWidth / doc.docWidth, viewHeight / doc.docHeight)
+            } else {
+                max(viewWidth / doc.docWidth, viewHeight / doc.docHeight)
+            }
             val dx = (viewWidth - doc.docWidth * scale) / 2f
             val dy = (viewHeight - doc.docHeight * scale) / 2f
 
             canvas.save()
             canvas.translate(dx, dy)
             canvas.scale(scale, scale)
+            if (fitInside) {
+                canvas.clipRect(0f, 0f, doc.docWidth, doc.docHeight)
+            }
             drawLayer(
                 canvas = canvas,
                 layer = doc.rootLayer,
@@ -268,6 +313,43 @@ class CamlRenderer {
                 inheritedAlpha = 1f
             )
             canvas.restore()
+        }
+    }
+
+    private fun stepEmitters(dt: Float) {
+        if (emittersByLayer.isEmpty()) return
+        for (runtimes in emittersByLayer.values) {
+            for (rt in runtimes) {
+                val spec = rt.spec
+                val list = rt.particles
+                var i = list.size - 1
+                while (i >= 0) {
+                    val p = list[i]
+                    p.age += dt
+                    if (p.age >= p.life) {
+                        list.removeAt(i)
+                    } else {
+                        p.vx += spec.xAcceleration * dt
+                        p.vy += spec.yAcceleration * dt
+                        p.x += p.vx * dt
+                        p.y += p.vy * dt
+                    }
+                    i--
+                }
+                val rate = (spec.birthRate * rt.layer.emitterBirthRate).coerceIn(0f, 60f)
+                rt.spawnCarry += rate * dt
+                while (rt.spawnCarry >= 1f && list.size < 70) {
+                    rt.spawnCarry -= 1f
+                    val px = rt.layer.emitterPosX + (Random.nextFloat() - 0.5f) * rt.layer.emitterW
+                    val py = rt.layer.emitterPosY + (Random.nextFloat() - 0.5f) * rt.layer.emitterH
+                    val angle = spec.emissionLongitude + (Random.nextFloat() - 0.5f) * spec.emissionRange
+                    val vel = spec.velocity + (Random.nextFloat() - 0.5f) * spec.velocityRange
+                    val life = (spec.lifetime + (Random.nextFloat() - 0.5f) * spec.lifetimeRange).coerceAtLeast(0.2f)
+                    val sc = (spec.scale + (Random.nextFloat() - 0.5f) * spec.scaleRange).coerceAtLeast(0.02f)
+                    val a0 = (1f - Random.nextFloat() * spec.alphaRange).coerceIn(0.1f, 1f)
+                    list.add(Particle(px, py, cos(angle) * vel, sin(angle) * vel, 0f, life, sc, a0))
+                }
+            }
         }
     }
 
@@ -385,10 +467,13 @@ class CamlRenderer {
                 if (bmp != null) {
                     bitmapPaint.alpha = (copyAlpha * 255f).toInt()
                     bitmapPaint.blendMode = resolveBlendMode(layer.blendMode)
-                    rectScratch.set(0f, 0f, w, h)
-                    canvas.drawBitmap(bmp, null, rectScratch, bitmapPaint)
+                    drawBitmapWithGravity(canvas, bmp, w, h, layer.contentsGravity)
                     bitmapPaint.blendMode = null
                 }
+            }
+
+            if (layer.kind == LayerKind.EMITTER) {
+                drawEmitter(canvas, layer, w, h, copyAlpha)
             }
 
             if (layer.kind == LayerKind.TEXT && !layer.textString.isNullOrEmpty() && w > 0f && h > 0f) {
@@ -440,6 +525,74 @@ class CamlRenderer {
             }
 
             canvas.restore()
+        }
+    }
+
+    private fun drawBitmapWithGravity(
+        canvas: Canvas,
+        bmp: Bitmap,
+        w: Float,
+        h: Float,
+        gravity: String?
+    ) {
+        val bw = bmp.width.toFloat()
+        val bh = bmp.height.toFloat()
+        if (bw <= 0f || bh <= 0f) return
+        val bmpAsp = bw / bh
+        val dstAsp = w / h
+
+        if (gravity.equals("resizeaspect", ignoreCase = true)) {
+            val s = min(w / bw, h / bh)
+            val dw = bw * s
+            val dh = bh * s
+            val left = (w - dw) / 2f
+            val top = (h - dh) / 2f
+            srcRectScratch.set(0, 0, bmp.width, bmp.height)
+            rectScratch.set(left, top, left + dw, top + dh)
+            canvas.drawBitmap(bmp, srcRectScratch, rectScratch, bitmapPaint)
+            return
+        }
+
+        // Aspect-fill (center-crop) preserves natural proportions when layer bounds differ from image aspect
+        if (abs(bmpAsp - dstAsp) < 0.005f) {
+            srcRectScratch.set(0, 0, bmp.width, bmp.height)
+        } else if (bmpAsp > dstAsp) {
+            val cropW = (bh * dstAsp).toInt().coerceIn(1, bmp.width)
+            val left = (bmp.width - cropW) / 2
+            srcRectScratch.set(left, 0, left + cropW, bmp.height)
+        } else {
+            val cropH = (bw / dstAsp).toInt().coerceIn(1, bmp.height)
+            val top = (bmp.height - cropH) / 2
+            srcRectScratch.set(0, top, bmp.width, top + cropH)
+        }
+        rectScratch.set(0f, 0f, w, h)
+        canvas.drawBitmap(bmp, srcRectScratch, rectScratch, bitmapPaint)
+    }
+
+    private fun drawEmitter(canvas: Canvas, layer: CaLayer, w: Float, h: Float, layerAlpha: Float) {
+        val runtimes = emittersByLayer[layer.id] ?: return
+        val flipped = layer.geometryFlipped
+        for (rt in runtimes) {
+            val bmp = rt.spriteFile?.let { SharedFrameCache.getNonBlocking(it, isSequence = false) }
+            val spec = rt.spec
+            val baseColor = spec.color?.toArgb() ?: 0xFFFFFFFF.toInt()
+            for (p in rt.particles) {
+                val a = ((p.alpha0 + spec.alphaSpeed * p.age) * layerAlpha).coerceIn(0f, 1f)
+                if (a <= 0.01f) continue
+                val py = if (flipped) p.y else (h - p.y)
+                if (bmp != null) {
+                    val halfW = (bmp.width * p.scale) / 2f
+                    val halfH = (bmp.height * p.scale) / 2f
+                    bitmapPaint.alpha = (a * 255f).toInt()
+                    rectScratch.set(p.x - halfW, py - halfH, p.x + halfW, py + halfH)
+                    canvas.drawBitmap(bmp, null, rectScratch, bitmapPaint)
+                } else {
+                    fillPaint.shader = null
+                    fillPaint.color = baseColor
+                    fillPaint.alpha = (a * 255f).toInt()
+                    canvas.drawCircle(p.x, py, 6f * p.scale * 5f, fillPaint)
+                }
+            }
         }
     }
 
@@ -521,10 +674,10 @@ class CamlRenderer {
     private fun composeFloatProp(layer: CaLayer, keyPath: String, elapsedSec: Float, baseSpringVal: Float): Float {
         val anim = layer.animations.firstOrNull { it.keyPath == keyPath && it.floatValues.size >= 2 } ?: return baseSpringVal
         val animVal = evalAnimValue(anim, elapsedSec)
-        return if ("${layer.id}:$keyPath" in stateControlledKeys) {
-            baseSpringVal + (animVal - anim.floatValues.first())
-        } else {
-            animVal
+        return when {
+            anim.additive -> baseSpringVal + animVal
+            "${layer.id}:$keyPath" in stateControlledKeys -> baseSpringVal + (animVal - anim.floatValues.first())
+            else -> animVal
         }
     }
 
@@ -533,21 +686,24 @@ class CamlRenderer {
             (it.keyPath == keyPath || it.keyPath == "transform.scale.xy") && it.floatValues.size >= 2
         } ?: return baseSpringVal
         val animVal = evalAnimValue(anim, elapsedSec)
-        return if ("${layer.id}:${anim.keyPath}" in stateControlledKeys || "${layer.id}:$keyPath" in stateControlledKeys) {
-            baseSpringVal + (animVal - anim.floatValues.first())
-        } else {
-            animVal
+        return when {
+            anim.additive -> baseSpringVal + animVal
+            "${layer.id}:${anim.keyPath}" in stateControlledKeys || "${layer.id}:$keyPath" in stateControlledKeys ->
+                baseSpringVal + (animVal - anim.floatValues.first())
+            else -> animVal
         }
     }
 
     private fun composeRotDegProp(layer: CaLayer, keyPath: String, elapsedSec: Float, baseSpringDeg: Float): Float {
         val anim = layer.animations.firstOrNull { it.keyPath == keyPath && it.floatValues.size >= 2 } ?: return baseSpringDeg
         val animDeg = Math.toDegrees(evalAnimValue(anim, elapsedSec).toDouble()).toFloat()
-        return if ("${layer.id}:$keyPath" in stateControlledKeys) {
-            val baseAnimDeg = Math.toDegrees(anim.floatValues.first().toDouble()).toFloat()
-            baseSpringDeg + (animDeg - baseAnimDeg)
-        } else {
-            animDeg
+        return when {
+            anim.additive -> baseSpringDeg + animDeg
+            "${layer.id}:$keyPath" in stateControlledKeys -> {
+                val baseAnimDeg = Math.toDegrees(anim.floatValues.first().toDouble()).toFloat()
+                baseSpringDeg + (animDeg - baseAnimDeg)
+            }
+            else -> animDeg
         }
     }
 

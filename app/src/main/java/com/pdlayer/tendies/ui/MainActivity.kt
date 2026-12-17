@@ -1,4 +1,4 @@
-package dev.tendies.android.ui
+package com.pdlayer.tendies.ui
 
 import android.app.WallpaperManager
 import android.content.ComponentName
@@ -12,13 +12,13 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
-import dev.tendies.android.R
-import dev.tendies.android.caml.PosterState
-import dev.tendies.android.caml.SharedFrameCache
-import dev.tendies.android.caml.TendiesPackage
-import dev.tendies.android.caml.TendiesRepository
-import dev.tendies.android.databinding.ActivityMainBinding
-import dev.tendies.android.wallpaper.TendiesWallpaperService
+import com.pdlayer.tendies.R
+import com.pdlayer.tendies.caml.PosterState
+import com.pdlayer.tendies.caml.SharedFrameCache
+import com.pdlayer.tendies.caml.TendiesPackage
+import com.pdlayer.tendies.caml.TendiesRepository
+import com.pdlayer.tendies.databinding.ActivityMainBinding
+import com.pdlayer.tendies.wallpaper.TendiesWallpaperService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive

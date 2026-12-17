@@ -47,7 +47,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent">
 
-            <dev.tendies.android.ui.TendiesPreviewView
+            <com.pdlayer.tendies.ui.TendiesPreviewView
                 android:id="@+id/previewView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />

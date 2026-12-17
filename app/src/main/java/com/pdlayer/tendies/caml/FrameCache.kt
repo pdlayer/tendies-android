@@ -1,4 +1,4 @@
-package dev.tendies.android.caml
+package com.pdlayer.tendies.caml
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 object SharedFrameCache {
+
+    private const val MAX_TEXTURE_DIM = 2048
 
     private val budgetKb: Int = run {
         val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
@@ -34,6 +36,8 @@ object SharedFrameCache {
     private val totalCount = AtomicInteger(0)
     @Volatile
     private var sequenceSampleSize = 1
+    @Volatile
+    private var lastPreloadSignature: String = ""
 
     fun getNonBlocking(file: File, isSequence: Boolean = false): Bitmap? {
         val key = file.absolutePath
@@ -52,6 +56,11 @@ object SharedFrameCache {
     }
 
     fun preloadAll(staticFiles: List<File>, sequenceFiles: List<File>) {
+        val sig = (staticFiles.firstOrNull()?.absolutePath ?: "") + "|" + (sequenceFiles.firstOrNull()?.absolutePath ?: "") + "|" + staticFiles.size + "|" + sequenceFiles.size
+        if (sig != lastPreloadSignature) {
+            lastPreloadSignature = sig
+            cache.evictAll()
+        }
         val gen = generation.incrementAndGet()
         inFlight.clear()
         loadedCount.set(0)
@@ -122,9 +131,21 @@ object SharedFrameCache {
         }
     }
 
+    private fun computeCapSampleSize(width: Int, height: Int): Int {
+        var ss = 1
+        while (width / ss > MAX_TEXTURE_DIM || height / ss > MAX_TEXTURE_DIM) {
+            ss *= 2
+        }
+        return ss
+    }
+
     private fun decodeBitmap(file: File, sampleSize: Int): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        val capSs = computeCapSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
+        val effSampleSize = maxOf(sampleSize, capSs)
         val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
+            inSampleSize = effSampleSize
             inPreferredConfig = if (file.extension.equals("png", ignoreCase = true)) {
                 Bitmap.Config.ARGB_8888
             } else {

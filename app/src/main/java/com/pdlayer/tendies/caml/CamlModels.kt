@@ -1,4 +1,4 @@
-package dev.tendies.android.caml
+package com.pdlayer.tendies.caml
 
 import android.graphics.Color
 import java.io.File
@@ -45,9 +45,28 @@ data class CaKeyframeAnim(
     val repeatCount: Float,
     val autoreverses: Boolean,
     val speed: Float,
+    val additive: Boolean = false,
     val imageFrames: List<String> = emptyList(),
     val floatValues: List<Float> = emptyList(),
     val keyTimes: List<Float> = emptyList()
+)
+
+data class CaEmitterCellSpec(
+    val birthRate: Float = 8f,
+    val lifetime: Float = 5f,
+    val lifetimeRange: Float = 1f,
+    val velocity: Float = 40f,
+    val velocityRange: Float = 15f,
+    val emissionLongitude: Float = -1.5708f,
+    val emissionRange: Float = 0.3f,
+    val scale: Float = 0.15f,
+    val scaleRange: Float = 0.05f,
+    val alphaRange: Float = 0.3f,
+    val alphaSpeed: Float = -0.1f,
+    val xAcceleration: Float = 0f,
+    val yAcceleration: Float = 0f,
+    val color: CaColor? = null,
+    val contentSrc: String? = null
 )
 
 data class CaLayer(
@@ -76,6 +95,14 @@ data class CaLayer(
     val rotationZDeg: Float = 0f,
     val blendMode: String? = null,
     val contentSrc: String? = null,
+    val contentsGravity: String? = null,
+    // CAEmitterLayer
+    val emitterPosX: Float = 0f,
+    val emitterPosY: Float = 0f,
+    val emitterW: Float = 0f,
+    val emitterH: Float = 0f,
+    val emitterBirthRate: Float = 1f,
+    val emitterCells: List<CaEmitterCellSpec> = emptyList(),
     // CATextLayer
     val textString: String? = null,
     val fontSize: Float = 24f,

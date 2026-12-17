@@ -1,4 +1,4 @@
-package dev.tendies.android.caml
+package com.pdlayer.tendies.caml
 
 import android.content.Context
 import android.hardware.Sensor

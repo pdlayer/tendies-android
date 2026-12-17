@@ -1,4 +1,4 @@
-package dev.tendies.android.wallpaper
+package com.pdlayer.tendies.wallpaper
 
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -17,11 +17,11 @@ import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.SurfaceHolder
-import dev.tendies.android.caml.CamlRenderer
-import dev.tendies.android.caml.PosterState
-import dev.tendies.android.caml.SharedFrameCache
-import dev.tendies.android.caml.TendiesRepository
-import dev.tendies.android.caml.TiltSensorController
+import com.pdlayer.tendies.caml.CamlRenderer
+import com.pdlayer.tendies.caml.PosterState
+import com.pdlayer.tendies.caml.SharedFrameCache
+import com.pdlayer.tendies.caml.TendiesRepository
+import com.pdlayer.tendies.caml.TiltSensorController
 
 class TendiesWallpaperService : WallpaperService() {
 

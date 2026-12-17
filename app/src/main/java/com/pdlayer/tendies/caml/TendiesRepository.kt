@@ -1,4 +1,4 @@
-package dev.tendies.android.caml
+package com.pdlayer.tendies.caml
 
 import android.content.Context
 import android.content.Intent
@@ -14,7 +14,7 @@ import java.util.zip.ZipInputStream
 class TendiesRepository(private val context: Context) {
 
     companion object {
-        const val ACTION_RELOAD = "dev.tendies.android.ACTION_RELOAD"
+        const val ACTION_RELOAD = "com.pdlayer.tendies.ACTION_RELOAD"
         private const val PREFS_NAME = "tendies_prefs"
         private const val KEY_ACTIVE_ID = "active_tendie_id"
     }

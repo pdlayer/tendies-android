@@ -1,4 +1,4 @@
-package dev.tendies.android.caml
+package com.pdlayer.tendies.caml
 
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
@@ -104,6 +104,7 @@ object CamlParser {
         val bgColor = parseColor(parser.getAttributeValue(null, "backgroundColor"))
         val borderWidth = parser.getAttributeValue(null, "borderWidth")?.toFloatOrNull() ?: 0f
         val borderColor = parseColor(parser.getAttributeValue(null, "borderColor"))
+        val contentsGravity = parser.getAttributeValue(null, "contentsGravity")
 
         var scaleX = parser.getAttributeValue(null, "transform.scale.x")?.toFloatOrNull()
             ?: parser.getAttributeValue(null, "transform.scale.xy")?.toFloatOrNull()
@@ -170,6 +171,16 @@ object CamlParser {
             }
         }
 
+        // CAEmitterLayer attrs
+        val ePos = parseFloatList(parser.getAttributeValue(null, "emitterPosition"))
+        val emitterPosX = ePos.getOrElse(0) { boundsW / 2f }
+        val emitterPosY = ePos.getOrElse(1) { boundsH / 2f }
+        val eSize = parseFloatList(parser.getAttributeValue(null, "emitterSize"))
+        val emitterW = eSize.getOrElse(0) { boundsW }
+        val emitterH = eSize.getOrElse(1) { boundsH }
+        val emitterBirthRate = parser.getAttributeValue(null, "birthRate")?.toFloatOrNull() ?: 1f
+        val emitterCells = mutableListOf<CaEmitterCellSpec>()
+
         var contentSrc: String? = null
         var blendMode: String? = null
         val animations = mutableListOf<CaKeyframeAnim>()
@@ -198,6 +209,9 @@ object CamlParser {
                     }
                     "colors" -> {
                         gradientColors.addAll(parseGradientColors(parser))
+                    }
+                    "emitterCells" -> {
+                        emitterCells.addAll(parseEmitterCells(parser))
                     }
                     "animations" -> animations.addAll(parseAnimations(parser))
                     "sublayers" -> sublayers.addAll(
@@ -238,6 +252,13 @@ object CamlParser {
             rotationZDeg = rotZ,
             blendMode = blendMode,
             contentSrc = contentSrc,
+            contentsGravity = contentsGravity,
+            emitterPosX = emitterPosX,
+            emitterPosY = emitterPosY,
+            emitterW = emitterW,
+            emitterH = emitterH,
+            emitterBirthRate = emitterBirthRate,
+            emitterCells = emitterCells,
             textString = textString,
             fontSize = fontSize,
             textColor = textColor,
@@ -328,6 +349,7 @@ object CamlParser {
                 val repeatCount = if (repeatInf) Float.POSITIVE_INFINITY else (repeatAttr.toFloatOrNull() ?: 1f)
                 val autoreverses = parseBool(parser.getAttributeValue(null, "autoreverses"), false)
                 val speed = parser.getAttributeValue(null, "speed")?.toFloatOrNull() ?: 1f
+                val additive = parseBool(parser.getAttributeValue(null, "additive"), false)
                 val fromVal = parser.getAttributeValue(null, "fromValue")?.toFloatOrNull()
                 val toVal = parser.getAttributeValue(null, "toValue")?.toFloatOrNull()
 
@@ -363,6 +385,7 @@ object CamlParser {
                             repeatCount = repeatCount,
                             autoreverses = autoreverses,
                             speed = speed,
+                            additive = additive,
                             floatValues = listOf(fromVal, toVal)
                         )
                     )
@@ -375,6 +398,7 @@ object CamlParser {
                             repeatCount = repeatCount,
                             autoreverses = autoreverses,
                             speed = speed,
+                            additive = additive,
                             imageFrames = images,
                             floatValues = floats,
                             keyTimes = keyTimes
@@ -431,6 +455,72 @@ object CamlParser {
             }
             event = parser.next()
         }
+    }
+
+    private fun parseEmitterCells(parser: XmlPullParser): List<CaEmitterCellSpec> {
+        val cells = mutableListOf<CaEmitterCellSpec>()
+        val depth = parser.depth
+        var event = parser.next()
+        while (!(event == XmlPullParser.END_TAG && parser.depth == depth)) {
+            if (event == XmlPullParser.START_TAG && parser.name == "CAEmitterCell") {
+                val birthRate = parser.getAttributeValue(null, "birthRate")?.toFloatOrNull() ?: 8f
+                val lifetime = parser.getAttributeValue(null, "lifetime")?.toFloatOrNull() ?: 5f
+                val lifetimeRange = parser.getAttributeValue(null, "lifetimeRange")?.toFloatOrNull() ?: 0f
+                val velocity = parser.getAttributeValue(null, "velocity")?.toFloatOrNull() ?: 40f
+                val velocityRange = parser.getAttributeValue(null, "velocityRange")?.toFloatOrNull() ?: 0f
+                val emissionLong = parser.getAttributeValue(null, "emissionLongitude")?.toFloatOrNull() ?: -1.5708f
+                val emissionRange = parser.getAttributeValue(null, "emissionRange")?.toFloatOrNull() ?: 0.3f
+                val scale = parser.getAttributeValue(null, "scale")?.toFloatOrNull() ?: 0.15f
+                val scaleRange = parser.getAttributeValue(null, "scaleRange")?.toFloatOrNull() ?: 0f
+                val alphaRange = parser.getAttributeValue(null, "alphaRange")?.toFloatOrNull() ?: 0f
+                val alphaSpeed = parser.getAttributeValue(null, "alphaSpeed")?.toFloatOrNull() ?: 0f
+                val xAccel = parser.getAttributeValue(null, "xAcceleration")?.toFloatOrNull() ?: 0f
+                val yAccel = parser.getAttributeValue(null, "yAcceleration")?.toFloatOrNull() ?: 0f
+                var color: CaColor? = null
+                var src: String? = null
+                val cDepth = parser.depth
+                var inner = parser.next()
+                while (!(inner == XmlPullParser.END_TAG && parser.depth == cDepth)) {
+                    if (inner == XmlPullParser.START_TAG) {
+                        when (parser.name) {
+                            "color" -> {
+                                val base = parseColor(parser.getAttributeValue(null, "value"))
+                                val op = parser.getAttributeValue(null, "opacity")?.toFloatOrNull()
+                                if (base != null) {
+                                    color = if (op != null) base.copy(a = op) else base
+                                }
+                            }
+                            "contents" -> {
+                                val direct = parser.getAttributeValue(null, "src")
+                                src = direct ?: parseContents(parser) ?: src
+                            }
+                        }
+                    }
+                    inner = parser.next()
+                }
+                cells.add(
+                    CaEmitterCellSpec(
+                        birthRate = birthRate,
+                        lifetime = lifetime.coerceAtLeast(0.1f),
+                        lifetimeRange = lifetimeRange,
+                        velocity = velocity,
+                        velocityRange = velocityRange,
+                        emissionLongitude = emissionLong,
+                        emissionRange = emissionRange,
+                        scale = scale,
+                        scaleRange = scaleRange,
+                        alphaRange = alphaRange,
+                        alphaSpeed = alphaSpeed,
+                        xAcceleration = xAccel,
+                        yAcceleration = yAccel,
+                        color = color,
+                        contentSrc = src
+                    )
+                )
+            }
+            event = parser.next()
+        }
+        return cells
     }
 
     private fun parseStyle(

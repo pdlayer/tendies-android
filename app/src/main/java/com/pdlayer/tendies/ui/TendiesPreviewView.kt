@@ -1,4 +1,4 @@
-package dev.tendies.android.ui
+package com.pdlayer.tendies.ui
 
 import android.content.Context
 import android.content.res.Configuration
@@ -8,10 +8,10 @@ import android.graphics.Paint
 import android.util.AttributeSet
 import android.view.Choreographer
 import android.view.View
-import dev.tendies.android.caml.CamlRenderer
-import dev.tendies.android.caml.PosterState
-import dev.tendies.android.caml.TendiesPackage
-import dev.tendies.android.caml.TiltSensorController
+import com.pdlayer.tendies.caml.CamlRenderer
+import com.pdlayer.tendies.caml.PosterState
+import com.pdlayer.tendies.caml.TendiesPackage
+import com.pdlayer.tendies.caml.TiltSensorController
 
 class TendiesPreviewView @JvmOverloads constructor(
     context: Context,
@@ -107,7 +107,7 @@ class TendiesPreviewView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         if (hasPkg) {
-            renderer.stepAndDraw(canvas, width, height)
+            renderer.stepAndDraw(canvas, width, height, fitInside = true)
         } else {
             canvas.drawColor(0xFF16161A.toInt())
             canvas.drawText("Import .tendies to preview", width / 2f, height / 2f, hintPaint)

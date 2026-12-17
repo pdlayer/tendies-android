@@ -1,4 +1,4 @@
-package dev.tendies.android.ui
+package com.pdlayer.tendies.ui
 
 import android.graphics.BitmapFactory
 import android.view.LayoutInflater
@@ -8,8 +8,8 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
-import dev.tendies.android.R
-import dev.tendies.android.caml.TendiesPackage
+import com.pdlayer.tendies.R
+import com.pdlayer.tendies.caml.TendiesPackage
 
 class TendieAdapter(
     private val onSelect: (TendiesPackage) -> Unit,
